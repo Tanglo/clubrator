@@ -1,0 +1,8 @@
+# Made-up notes. Shot 3 is left out on purpose.
+[session]
+notes = Ground floor, 50% effort = easy
+
+[swings]
+1 = quarter
+2 = half
+4 = full

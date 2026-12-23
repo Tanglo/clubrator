@@ -1,0 +1,27 @@
+# Clubrator session notes
+#
+# Save a copy next to the session's .csv, with the same name but ending in .txt:
+#   shot_data 20261221.csv
+#   shot_data 20261221.txt
+#
+# Lines starting with # are ignored.
+#
+# If a session has no notes file, every shot counts as "not recorded".
+
+[session]
+# Anything worth remembering, on one line. Optional.
+notes =
+
+[swings]
+# One line per block of shots, using the shot numbers in the .csv:
+#   first-last = quarter, half or full
+#
+# - Both numbers are included, and "end" means the last shot.
+# - A single shot can be written on its own, such as 57 = half
+# - Leave out any shots you are unsure of. They count as "not recorded".
+# - Blocks must not overlap.
+#
+# Example (remove the # to use a line):
+# 1-40 = quarter
+# 41-90 = half
+# 91-end = full

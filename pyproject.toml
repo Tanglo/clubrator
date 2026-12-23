@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clubrator"
+version = "0.1.0"
+description = "Analyse shot data exported from the Inrange golf app."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+clubrator = "clubrator.cli.main:main"
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["clubrator*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["clubrator", "tests"]
