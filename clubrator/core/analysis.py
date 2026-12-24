@@ -1,0 +1,185 @@
+"""Consistency, mishits, curve and change through a session."""
+
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from statistics import fmean, median
+
+from clubrator.core.models import DistanceMetric, Shot, SwingType
+from clubrator.core.summary import ClubSummary, quartiles, summarise_by_club
+
+
+@dataclass(frozen=True, slots=True)
+class Distribution:
+    """How the values of one measurement are spread out.
+
+    Outliers are more than 1.5 x IQR outside the quartiles, where the IQR is the
+    interquartile range, the width of the middle half. The whiskers are the furthest
+    values that are not outliers. Everything is None when there are no values.
+    """
+
+    count: int
+    missing: int
+    lower_quartile: float | None
+    median: float | None
+    upper_quartile: float | None
+    lower_whisker: float | None
+    upper_whisker: float | None
+    outliers: tuple[float, ...]
+
+    @property
+    def spread(self) -> float | None:
+        """The interquartile range."""
+        if self.lower_quartile is None or self.upper_quartile is None:
+            return None
+        return self.upper_quartile - self.lower_quartile
+
+    @property
+    def relative_spread(self) -> float | None:
+        """The spread as a fraction of the median, to compare unlike swings."""
+        if self.spread is None or not self.median:
+            return None
+        return self.spread / self.median
+
+    @property
+    def lower_cutoff(self) -> float | None:
+        """Values below this are outliers."""
+        if self.lower_quartile is None or self.spread is None:
+            return None
+        return self.lower_quartile - 1.5 * self.spread
+
+    @property
+    def lowest(self) -> float | None:
+        return min(self.outliers + _present(self.lower_whisker), default=None)
+
+    @property
+    def highest(self) -> float | None:
+        return max(self.outliers + _present(self.upper_whisker), default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class Mishits:
+    """Unusually short shots: outliers below the lower quartile.
+
+    Distances are in metres, and None where there are no shots to measure.
+    """
+
+    cutoff: float | None
+    shots: tuple[Shot, ...]
+    median: float | None
+    median_of_others: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class CurveTendency:
+    """How many shots curved each way, and the average size ignoring direction."""
+
+    left: int
+    straight: int
+    right: int
+    missing: int
+    mean_size: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class ClubAnalysis:
+    """Everything measured for one club and swing type."""
+
+    summary: ClubSummary
+    shots: tuple[Shot, ...]
+    mishits: Mishits
+    curve: CurveTendency
+
+
+def analyse_by_club(
+    shots: Iterable[Shot], metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE
+) -> list[ClubAnalysis]:
+    """Analyse each club and swing type, in the same order as summarise_by_club."""
+    shots = tuple(shots)
+    groups: defaultdict[tuple[str, SwingType | None], list[Shot]] = defaultdict(list)
+    for shot in shots:
+        groups[shot.club, shot.swing].append(shot)
+    return [
+        ClubAnalysis(
+            summary=summary,
+            shots=tuple(group),
+            mishits=_find_mishits(group, metric),
+            curve=_curve_tendency(group),
+        )
+        for summary in summarise_by_club(shots, metric)
+        for group in [groups[summary.club, summary.swing]]
+    ]
+
+
+def describe(values: Iterable[float | None]) -> Distribution:
+    """Find the quartiles, whiskers and outliers, leaving out missing values."""
+    values = list(values)
+    recorded = sorted(value for value in values if value is not None)
+    lower, middle, upper = quartiles(recorded)
+    outliers: list[float] = []
+    inside: list[float] = []
+    if lower is not None and upper is not None:
+        reach = 1.5 * (upper - lower)
+        for value in recorded:
+            usual = lower - reach <= value <= upper + reach
+            (inside if usual else outliers).append(value)
+    return Distribution(
+        count=len(recorded),
+        missing=len(values) - len(recorded),
+        lower_quartile=lower,
+        median=middle,
+        upper_quartile=upper,
+        lower_whisker=min(inside, default=None),
+        upper_whisker=max(inside, default=None),
+        outliers=tuple(outliers),
+    )
+
+
+def medians_by_third(
+    shots: Iterable[Shot], metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE
+) -> tuple[float, float, float] | None:
+    """Median distance in the first, middle and last third of one session's shots.
+
+    None if fewer than three shots have a distance.
+    """
+    ordered = sorted(shots, key=lambda shot: shot.number)
+    distances = [d for shot in ordered if (d := shot.distance(metric)) is not None]
+    count = len(distances)
+    if count < 3:
+        return None
+    first, second = count // 3, 2 * count // 3
+    return (
+        median(distances[:first]),
+        median(distances[first:second]),
+        median(distances[second:]),
+    )
+
+
+def _find_mishits(shots: Sequence[Shot], metric: DistanceMetric) -> Mishits:
+    distances = {shot: shot.distance(metric) for shot in shots}
+    cutoff = describe(distances.values()).lower_cutoff
+    if cutoff is None:
+        return Mishits(None, (), None, None)
+    recorded = {shot: d for shot, d in distances.items() if d is not None}
+    mishits = {shot: d for shot, d in recorded.items() if d < cutoff}
+    return Mishits(
+        cutoff=cutoff,
+        shots=tuple(mishits),
+        median=median(mishits.values()) if mishits else None,
+        median_of_others=median(d for d in recorded.values() if d >= cutoff),
+    )
+
+
+def _curve_tendency(shots: Sequence[Shot]) -> CurveTendency:
+    curves = [shot.curve for shot in shots if shot.curve is not None]
+    return CurveTendency(
+        left=sum(curve < 0 for curve in curves),
+        straight=sum(curve == 0 for curve in curves),
+        right=sum(curve > 0 for curve in curves),
+        missing=len(shots) - len(curves),
+        mean_size=fmean(abs(curve) for curve in curves) if curves else None,
+    )
+
+
+def _present(value: float | None) -> tuple[float, ...]:
+    return () if value is None else (value,)

@@ -1,0 +1,18 @@
+# Written by tests/simulate_sessions.py
+[session]
+notes = SIMULATED. Full swings through the bag.
+
+[swings]
+1-10 = full
+11-20 = full
+21-30 = full
+31-40 = full
+41-50 = full
+51-60 = full
+61-70 = full
+71-80 = full
+81-90 = full
+91-100 = full
+101-110 = full
+111-120 = full
+121-130 = full

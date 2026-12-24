@@ -3,13 +3,41 @@ from pathlib import Path
 
 import pytest
 
+from clubrator import create_database, load_sessions
 from clubrator.cli.main import main
 
 FIXTURES = str(Path(__file__).parent / "fixtures")
 
 
+@pytest.fixture(autouse=True)
+def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Run each test in an empty folder, where any prompt fails the test."""
+
+    def unexpected(prompt: str) -> str:
+        raise AssertionError(f"unexpected prompt: {prompt}")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", unexpected)
+    return tmp_path
+
+
+@pytest.fixture
+def stored(folder: Path, capsys: pytest.CaptureFixture[str]) -> Path:
+    """A default database holding the fixtures."""
+    database = folder / "clubrator.db"
+    create_database(database)
+    assert main(["import", FIXTURES]) == 0
+    capsys.readouterr()
+    return database
+
+
+def reply(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    monkeypatch.setattr("builtins.input", lambda prompt: answer)
+
+
+@pytest.mark.usefixtures("stored")
 def test_summary_table(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["summary", FIXTURES, "--min-distance", "20"]) == 0
+    assert main(["summary", "--min-distance", "20"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "Sessions: 2   Shots: 9   Metric: flat-carry-range",
         "",
@@ -31,27 +59,208 @@ def test_notes_mistake_is_a_clean_error(
     shutil.copy(Path(FIXTURES) / "shot_data 20260105.csv", tmp_path)
     notes = tmp_path / "shot_data 20260105.txt"
     notes.write_text("[swings]\n1-3 = half\n3-end = full\n", encoding="utf-8")
-    assert main(["summary", str(tmp_path)]) == 1
+    assert main(["import", str(tmp_path)]) == 1
     assert capsys.readouterr().err == (
         "clubrator: error: shot_data 20260105.txt: "
         "shot 3 is in both '1-3' and '3-end'\n"
     )
 
 
+@pytest.mark.usefixtures("stored")
 def test_metric_can_be_switched(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["summary", FIXTURES, "--metric", "carry-range"]) == 0
+    assert main(["summary", "--metric", "carry-range"]) == 0
     assert "Metric: carry-range" in capsys.readouterr().out
 
 
 def test_bad_path_is_a_clean_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["summary", str(tmp_path / "gone 20260101.csv")]) == 1
+    assert main(["import", str(tmp_path / "gone 20260101.csv")]) == 1
     assert capsys.readouterr().err.startswith("clubrator: error:")
 
 
 @pytest.mark.parametrize("option", [["--metric", "furlongs"], ["--min-distance", "-1"]])
 def test_bad_option_is_rejected(option: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
-        main(["summary", FIXTURES, *option])
+        main(["summary", *option])
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize("command", [["summary"], ["import", FIXTURES]])
+@pytest.mark.parametrize("answer", ["y", " YES "])
+def test_missing_database_is_created_on_request(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], answer: str
+) -> None:
+    reply(monkeypatch, answer)
+    assert main(command) == 0
+    assert len(load_sessions(folder / "clubrator.db")) == (
+        0 if len(command) == 1 else 2
+    )
+
+
+@pytest.mark.parametrize("answer", ["", "n", "what"])
+def test_missing_database_is_not_created_otherwise(
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+) -> None:
+    reply(monkeypatch, answer)
+    assert main(["import", FIXTURES]) == 1
+    assert capsys.readouterr().err == "clubrator: error: no database to use\n"
+    assert list(folder.iterdir()) == []
+
+
+def test_no_one_to_answer_the_prompt_means_no(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def closed(prompt: str) -> str:
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", closed)
+    assert main(["summary"]) == 1
+    assert list(folder.iterdir()) == []
+
+
+def test_database_path_can_be_chosen(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = folder / "other place"
+    other.mkdir()
+    database = str(other / "50% #1?.db")
+    create_database(database)
+    assert main(["import", FIXTURES, "--database", database]) == 0
+    assert main(["summary", "--database", database]) == 0
+    assert "Sessions: 2" in capsys.readouterr().out
+    assert not (folder / "clubrator.db").exists()
+
+
+def test_import_reports_what_changed(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_database("clubrator.db")
+    exports = folder / "exports"
+    shutil.copytree(FIXTURES, exports)
+    shutil.copy(exports / "shot_data 20260105.csv", exports / "a 20260112-2.csv")
+    assert main(["import", str(exports)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Added:     2026-01-05   Shots: 5   With swing type: 0",
+        "Added:     2026-01-12   Shots: 4   With swing type: 3",
+        "Added:     2026-01-12 (2)   Shots: 5   With swing type: 0",
+    ]
+
+    notes = exports / "shot_data 20260105.txt"
+    notes.write_text("[swings]\n1-end = full\n", encoding="utf-8")
+    reply(monkeypatch, "y")
+    assert main(["import", str(exports)]) == 0
+    output = capsys.readouterr()
+    assert output.err.splitlines() == [
+        "Warning: already stored, with different contents:",
+        "  2026-01-05",
+        "    stored: Shots: 5   With swing type: 0",
+        "    new:    Shots: 5   With swing type: 5",
+    ]
+    assert output.out.splitlines() == [
+        "Replaced:  2026-01-05   Shots: 5   With swing type: 5",
+        "Unchanged: 2026-01-12   Shots: 4   With swing type: 3",
+        "Unchanged: 2026-01-12 (2)   Shots: 5   With swing type: 0",
+    ]
+    assert len(load_sessions("clubrator.db")) == 3
+
+
+def test_stored_session_is_kept_unless_confirmed(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_database("clubrator.db")
+    exports = folder / "exports"
+    shutil.copytree(FIXTURES, exports)
+    assert main(["import", str(exports / "shot_data 20260112.csv")]) == 0
+    before = load_sessions("clubrator.db")
+    capsys.readouterr()
+
+    (exports / "shot_data 20260112.txt").unlink()
+    reply(monkeypatch, "")
+    assert main(["import", str(exports)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Added:     2026-01-05   Shots: 5   With swing type: 0",
+        "Kept:      2026-01-12   Shots: 4   With swing type: 3",
+    ]
+    assert load_sessions("clubrator.db")[1:] == before
+
+
+@pytest.mark.usefixtures("stored")
+def test_importing_the_same_again_does_not_ask() -> None:
+    assert main(["import", FIXTURES]) == 0
+
+
+def test_two_files_for_one_session_are_rejected(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_database("clubrator.db")
+    exports = folder / "exports"
+    shutil.copytree(FIXTURES, exports)
+    shutil.copy(exports / "shot_data 20260105.csv", exports / "copy 20260105.csv")
+    assert main(["import", str(exports)]) == 1
+    assert "more than one file for 2026-01-05" in capsys.readouterr().err
+    assert load_sessions("clubrator.db") == []
+
+
+def test_unusable_database_is_a_clean_error(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (folder / "clubrator.db").write_text("not a database, but long enough to look at")
+    assert main(["summary"]) == 1
+    assert capsys.readouterr().err.startswith("clubrator: error: clubrator.db: ")
+
+
+@pytest.mark.usefixtures("stored")
+def test_report_is_about_the_latest_session(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["report"]) == 0
+    report = folder / "report 20260112.pdf"
+    assert report.read_bytes().startswith(b"%PDF-")
+    assert capsys.readouterr().out == f"Report written to {report}\n"
+
+
+@pytest.mark.usefixtures("stored")
+def test_report_session_and_output_can_be_chosen(folder: Path) -> None:
+    assert main(["report", "--session", "20260105", "--output", "mine.pdf"]) == 0
+    assert b"Practice report, 5 January 2026" in (folder / "mine.pdf").read_bytes()
+
+
+@pytest.mark.usefixtures("stored")
+def test_report_for_unknown_session(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["report", "--session", "20260105-2"]) == 1
+    assert capsys.readouterr().err == (
+        "clubrator: error: session not found. Stored: 2026-01-05, 2026-01-12\n"
+    )
+
+
+@pytest.mark.usefixtures("stored")
+@pytest.mark.parametrize("value", ["yesterday", "20261332", "20260105-"])
+def test_report_session_must_be_a_date(value: str) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["report", "--session", value])
+    assert error.value.code == 2
+
+
+@pytest.mark.usefixtures("stored")
+@pytest.mark.parametrize(("answer", "replaced"), [("n", False), ("y", True)])
+def test_existing_report_is_replaced_only_if_confirmed(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, answer: str, replaced: bool
+) -> None:
+    report = folder / "report 20260112.pdf"
+    report.write_text("precious")
+    reply(monkeypatch, answer)
+    assert main(["report"]) == (0 if replaced else 1)
+    assert report.read_bytes().startswith(b"%PDF-") is replaced
+
+
+def test_report_needs_a_session(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_database("clubrator.db")
+    assert main(["report"]) == 1
+    assert "No sessions stored yet" in capsys.readouterr().err
+    assert not list(folder.glob("*.pdf"))

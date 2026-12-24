@@ -1,0 +1,44 @@
+# Written by tests/simulate_sessions.py
+[session]
+notes = SIMULATED. Every club with every swing.
+
+[swings]
+1-7 = half
+8-11 = full
+17-24 = quarter
+32-36 = quarter
+37-40 = quarter
+41-47 = full
+48-52 = half
+53-56 = full
+57-63 = full
+64-70 = half
+76-82 = quarter
+83-89 = quarter
+90-96 = half
+97-104 = quarter
+113-117 = half
+118-125 = half
+126-131 = full
+132-136 = quarter
+137-142 = full
+150-155 = quarter
+156-160 = half
+165-168 = quarter
+175-178 = quarter
+179-182 = half
+183-189 = quarter
+190-196 = half
+197-203 = full
+215-222 = full
+223-226 = half
+235-241 = full
+242-245 = full
+246-253 = half
+254-257 = half
+258-263 = full
+268-272 = half
+273-278 = full
+284-287 = quarter
+288-293 = full
+294-301 = quarter

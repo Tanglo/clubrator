@@ -1,0 +1,18 @@
+# Written by tests/simulate_sessions.py
+[session]
+notes = SIMULATED. Half swings, then long clubs.
+
+[swings]
+1-8 = half
+9-16 = half
+17-24 = half
+25-32 = half
+33-40 = half
+41-48 = half
+49-62 = full
+63-76 = full
+77-90 = full
+91-104 = full
+105-118 = full
+119-132 = full
+133-146 = full

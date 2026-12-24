@@ -2,7 +2,8 @@
 A toolset for analysing and visualising data from the inrange app for golf.
 
 ## Setup
-Needs Python 3.12 or later. There are no runtime dependencies.
+Needs Python 3.12 or later. The only runtime dependency is
+[ReportLab](https://pypi.org/project/reportlab/), which writes the PDF reports.
 
 ```sh
 python3 --version                  # check this is 3.12 or later
@@ -13,7 +14,8 @@ python -m pip install --editable . --group dev
 ```
 
 This installs the `clubrator` command, plus pytest, Ruff and mypy. Edits to the source
-take effect without reinstalling.
+take effect without reinstalling, but run the last command again if the dependencies in
+`pyproject.toml` change.
 
 ## Session files
 Inrange exports every session under the same name, so add the date to the end of
@@ -37,29 +39,70 @@ shot_data 20261221.txt
 Any shot not covered by a notes file is shown as "not recorded".
 
 ## Use
-With `.venv` active, give it a folder of sessions or a single file:
+With `.venv` active, import a folder of sessions or a single file, then summarise
+everything stored:
 
 ```sh
-clubrator summary "path/to/sessions"
-clubrator summary "path/to/sessions" --metric carry-premium
-clubrator summary "path/to/sessions" --min-distance 50
+clubrator import "path/to/sessions"
+clubrator summary
+clubrator summary --metric carry-premium
+clubrator summary --min-distance 50
 ```
+
+Sessions are kept in `clubrator.db` in the current folder. Use `--database FILE` with
+either command to choose another file. If the file is missing, you are asked whether to
+create a blank one.
+
+A session is identified by its date and number. After editing a notes file, import
+that session again. If anything differs from the stored copy, you are warned and asked
+before it is replaced. One answer covers every such session in the import, and new
+sessions are added either way. Keep the notes file beside the export: replacing without
+it removes the stored notes and swing types.
 
 The default metric is `flat-carry-range`. Flat distances let sessions hit from
 different floors of a range be compared.
 
+### Report
+```sh
+clubrator report                      # the latest session
+clubrator report --session 20261221   # or 20261221-2 for a second session that day
+clubrator report --output "my report.pdf"
+```
+
+This writes a PDF, named after the session, in the current folder. It covers one session
+in detail, then every stored session combined:
+
+- **Distance and consistency:** for each club, the median, quartiles and spread of flat
+  carry, flat total and launch angle, each with box plots.
+- **Mishits:** shots more than 1.5 times the interquartile range below the lower
+  quartile for the same club and swing.
+- **Change through the session:** median of the first, middle and last third of shots.
+- **Curve:** share of shots curving left, straight and right.
+- **Scatter plots:** flat carry, flat total, apex, launch angle and curve by shot number,
+  with a page for each club.
+
+`--metric` changes the distance used throughout, in place of flat carry. Flat total,
+apex and launch angle are always for the range ball.
+
 From Python:
 
 ```python
-from clubrator import DistanceMetric, read_sessions, summarise_by_club
+from clubrator import DistanceMetric, load_sessions, summarise_by_club
 
-sessions = read_sessions("path/to/sessions")
+sessions = load_sessions("clubrator.db")
 shots = [shot for session in sessions for shot in session.shots]
 for row in summarise_by_club(shots, metric=DistanceMetric.FLAT_CARRY_RANGE):
     print(row.club, row.swing, row.shots, row.median)
 ```
 
+`analyse_by_club`, `describe` and `medians_by_third` give the numbers behind the report,
+and `create_report`, from `clubrator.report`, returns the PDF as bytes. `read_sessions`
+reads exports directly. `create_database` and `save_sessions` write a database.
+
 ## Known limits
+- A wide spread hides mishits: the cut-off falls so low that no shot can be below it.
+- Reports can only show Western European characters. Others appear as black squares.
+- There is no command to remove a session from the database.
 - Quarter, half and full are the only swing types.
 - Strokes gained, launch direction, from centre, proximity to hole and target have
   been empty in every export seen so far. They are kept as unparsed text until their
@@ -75,3 +118,11 @@ python -m mypy
 ```
 
 The files in `tests/fixtures/` are made up. Real exports are ignored by git.
+
+The five sessions in `tests/fixtures/full bag/` are written by
+`tests/simulate_sessions.py`, which gives the same files every time. After changing it, run
+it again:
+
+```sh
+python tests/simulate_sessions.py
+```

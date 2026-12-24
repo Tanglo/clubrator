@@ -6,6 +6,9 @@ __pycache__/
 .ruff_cache/
 /sessions/
 *.csv
+*.db
+*.pdf
+*.db-journal
 /tests/data/
-!tests/fixtures/*.csv
+!tests/fixtures/**/*.csv
 .DS_Store

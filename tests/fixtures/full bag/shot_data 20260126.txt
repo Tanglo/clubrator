@@ -1,0 +1,20 @@
+# Written by tests/simulate_sessions.py
+[session]
+notes = SIMULATED. Short game.
+
+[swings]
+1-12 = quarter
+13-24 = half
+25-36 = full
+37-48 = quarter
+49-60 = half
+61-72 = full
+73-84 = quarter
+85-96 = half
+97-108 = full
+109-120 = quarter
+121-132 = half
+133-144 = full
+145-156 = quarter
+157-168 = half
+169-180 = full

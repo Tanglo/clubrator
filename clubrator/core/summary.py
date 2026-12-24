@@ -63,7 +63,7 @@ def _summarise(
 ) -> ClubSummary:
     recorded = [d for d in distances if d is not None]
     used = [d for d in recorded if min_distance is None or d >= min_distance]
-    lower, median, upper = _quartiles(used)
+    lower, median, upper = quartiles(used)
     return ClubSummary(
         club=club,
         swing=swing,
@@ -76,9 +76,10 @@ def _summarise(
     )
 
 
-def _quartiles(
+def quartiles(
     values: list[float],
 ) -> tuple[float, float, float] | tuple[None, None, None]:
+    """Lower quartile, median and upper quartile, or None for each without values."""
     if not values:
         return None, None, None
     if len(values) == 1:  # quantiles() needs two values before Python 3.13

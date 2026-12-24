@@ -1,0 +1,109 @@
+"""Horizontal box plots, with a row for each swing type."""
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from reportlab.graphics.charts.axes import XValueAxis
+from reportlab.graphics.shapes import Circle, Drawing, Line, Rect, String
+from reportlab.lib.colors import Color, linearlyInterpolatedColor, white
+
+from clubrator.core.analysis import Distribution
+from clubrator.core.models import SwingType
+from clubrator.report.style import AXIS, GRID, INK, MUTED, SWING_COLOURS
+
+_LEFT = 80
+_RIGHT = 8
+_AXIS_HEIGHT = 16
+_ROW_HEIGHT = 22
+_BOX_HEIGHT = 11
+
+
+@dataclass(frozen=True, slots=True)
+class Box:
+    swing: SwingType | None
+    distribution: Distribution
+
+
+@dataclass(frozen=True, slots=True)
+class Scale:
+    """The ends of an axis, which can be shared so that charts can be compared."""
+
+    low: float
+    high: float
+
+
+def scale_for(distributions: Iterable[Distribution]) -> Scale | None:
+    """A scale from zero that fits every value, or None if there are no values."""
+    ends = [
+        end for d in distributions for end in (d.lowest, d.highest) if end is not None
+    ]
+    if not ends:
+        return None
+    low, high = min(0.0, *ends), max(0.0, *ends)
+    return Scale(low, high if high > low else low + 1)
+
+
+def box_plot(
+    boxes: Sequence[Box], scale: Scale, axis_label: str, width: float
+) -> Drawing:
+    rows_height = len(boxes) * _ROW_HEIGHT
+    drawing = Drawing(width, _AXIS_HEIGHT + rows_height)
+
+    axis: Any = XValueAxis()  # its type stubs are incomplete
+    axis.setPosition(_LEFT, _AXIS_HEIGHT, round(width) - _LEFT - _RIGHT)
+    axis.valueMin, axis.valueMax = scale.low, scale.high
+    axis.rangeRound = "both"
+    axis.maximumTicks = 8
+    axis.labelTextFormat = "%g"
+    axis.labels.fontSize = 7
+    axis.labels.fillColor = MUTED
+    axis.strokeColor = AXIS
+    axis.visibleAxis = False
+    axis.visibleTicks = False
+    axis.visibleGrid = True
+    axis.gridStrokeColor = GRID
+    axis.gridStart, axis.gridEnd = _AXIS_HEIGHT, _AXIS_HEIGHT + rows_height
+    axis.configure([[(scale.low, 0), (scale.high, 0)]])
+    axis.makeGrid(drawing)
+    drawing.add(axis)
+    drawing.add(String(0, 5, axis_label, fontSize=7, fillColor=MUTED))
+
+    for index, box in enumerate(boxes):
+        y = _AXIS_HEIGHT + rows_height - (index + 0.5) * _ROW_HEIGHT
+        label = box.swing or "not recorded"
+        drawing.add(String(0, y - 3, label, fontSize=8, fillColor=INK))
+        _draw_box(drawing, axis, y, box)
+    return drawing
+
+
+def _draw_box(drawing: Drawing, axis: Any, y: float, box: Box) -> None:
+    d = box.distribution
+    if (
+        d.lower_quartile is None
+        or d.median is None
+        or d.upper_quartile is None
+        or d.lower_whisker is None
+        or d.upper_whisker is None
+    ):
+        return
+    colour = SWING_COLOURS[box.swing]
+    left, middle, right = (
+        axis.scale(value) for value in (d.lower_quartile, d.median, d.upper_quartile)
+    )
+
+    def line(x1: float, y1: float, x2: float, y2: float, ink: Color, w: float) -> None:
+        drawing.add(Line(x1, y1, x2, y2, strokeColor=ink, strokeWidth=w))
+
+    for whisker, edge in ((d.lower_whisker, left), (d.upper_whisker, right)):
+        x = axis.scale(whisker)
+        line(x, y, edge, y, colour, 1.2)
+        line(x, y - _BOX_HEIGHT / 4, x, y + _BOX_HEIGHT / 4, colour, 1.2)
+    body = Rect(left, y - _BOX_HEIGHT / 2, right - left, _BOX_HEIGHT)
+    body.fillColor = linearlyInterpolatedColor(white, colour, 0, 1, 0.35)
+    body.strokeColor = colour
+    drawing.add(body)
+    line(middle, y - _BOX_HEIGHT / 2, middle, y + _BOX_HEIGHT / 2, INK, 1.8)
+    for value in d.outliers:
+        x = axis.scale(value)
+        drawing.add(Circle(x, y, 2, fillColor=None, strokeColor=INK, strokeWidth=0.8))

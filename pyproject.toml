@@ -8,13 +8,13 @@ version = "0.1.0"
 description = "Analyse shot data exported from the Inrange golf app."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["reportlab>=5.2"]
 
 [project.scripts]
 clubrator = "clubrator.cli.main:main"
 
 [dependency-groups]
-dev = ["mypy", "pytest", "ruff"]
+dev = ["mypy", "pytest", "ruff", "types-reportlab"]
 
 [tool.setuptools.packages.find]
 include = ["clubrator*"]
