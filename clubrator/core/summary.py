@@ -1,3 +1,5 @@
+"""The median and quartiles of distance, by club and swing type."""
+
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -17,13 +19,21 @@ class ClubSummary:
     """
 
     club: str
+    """The club name."""
     swing: SwingType | None
+    """The swing type, or None if it was not recorded."""
     shots: int
+    """How many shots the statistics are worked out from."""
     missing: int
+    """How many shots were left out because no distance was recorded."""
     below_minimum: int
+    """How many shots were left out for being too short."""
     lower_quartile: float | None
+    """A quarter of the shots are at or below this distance."""
     median: float | None
+    """The middle distance."""
     upper_quartile: float | None
+    """A quarter of the shots are at or above this distance."""
 
 
 def summarise_by_club(
@@ -35,7 +45,11 @@ def summarise_by_club(
 
     Clubs are ordered by their longest median, then from full to quarter swings.
 
-    Shots shorter than min_distance are left out of the statistics, but counted.
+    Args:
+        shots: The shots to summarise, from any number of sessions.
+        metric: The distance to use.
+        min_distance: Shots shorter than this, in metres, are left out of the
+            statistics, but counted. None includes every shot.
     """
     groups: defaultdict[tuple[str, SwingType | None], list[float | None]]
     groups = defaultdict(list)
@@ -79,7 +93,11 @@ def _summarise(
 def quartiles(
     values: list[float],
 ) -> tuple[float, float, float] | tuple[None, None, None]:
-    """Lower quartile, median and upper quartile, or None for each without values."""
+    """Lower quartile, median and upper quartile, or None for each without values.
+
+    Args:
+        values: The values, in any order.
+    """
     if not values:
         return None, None, None
     if len(values) == 1:  # quantiles() needs two values before Python 3.13

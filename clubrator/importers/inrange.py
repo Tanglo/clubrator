@@ -49,13 +49,31 @@ class InrangeFormatError(ValueError):
 
 
 def read_sessions(path: str | PathLike[str]) -> list[Session]:
-    """Read one export, or every export directly inside a folder, oldest first."""
+    """Read one export, or every export directly inside a folder, oldest first.
+
+    Args:
+        path: The export, or the folder.
+
+    Raises:
+        InrangeFormatError: An export is not in the expected format, or the folder has
+            no .csv files.
+        NotesFormatError: A notes file does not match the template.
+        OSError: A file or the folder cannot be read.
+    """
     sessions = (read_session(file) for file in find_exports(path))
     return sorted(sessions, key=lambda s: (s.date, s.sequence))
 
 
 def find_exports(path: str | PathLike[str]) -> list[Path]:
-    """The file given, or every export directly inside the folder given."""
+    """The file given, or every export directly inside the folder given.
+
+    Args:
+        path: The file, which is not checked, or the folder.
+
+    Raises:
+        InrangeFormatError: The folder has no .csv files.
+        OSError: The folder cannot be read.
+    """
     path = Path(path)
     if not path.is_dir():
         return [path]
@@ -76,6 +94,15 @@ def read_session(path: str | PathLike[str]) -> Session:
 
     The session date comes from the end of the filename. The notes file has the same
     name, ending in .txt.
+
+    Args:
+        path: The export.
+
+    Raises:
+        InrangeFormatError: The filename does not end with a date, or the contents are
+            not in the expected format.
+        NotesFormatError: The notes file does not match the template.
+        OSError: The export or its notes file cannot be read.
     """
     path = Path(path)
     session_date, sequence = _parse_filename(path)

@@ -1,3 +1,5 @@
+"""Lets the command line tool run as `python -m clubrator`."""
+
 import sys
 
 from clubrator.cli.main import main

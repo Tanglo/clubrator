@@ -20,24 +20,46 @@ class SessionNotes:
     """Free text, and the swing type for each shot number that was listed."""
 
     text: str | None = None
+    """The free text, or None without any."""
     swings: dict[int, SwingType] = field(default_factory=dict)
+    """Swing types by shot number. Shots that were not listed are left out."""
 
 
 def find_notes(export: Path) -> Path | None:
-    """The notes file beside an export, which has the same name ending in .txt."""
+    """The notes file beside an export, which has the same name ending in .txt.
+
+    Args:
+        export: The export, whose notes file may not exist.
+    """
     path = export.with_suffix(".txt")
     return path if path.is_file() else None
 
 
 def copy_notes(source: Session, target: Session) -> Session:
-    """Give a session the notes of another, matching swing types by shot number."""
+    """Give a session the notes of another, matching swing types by shot number.
+
+    Args:
+        source: The session with the notes.
+        target: The session to give them to. It is not changed; a copy is returned.
+    """
     swings = {shot.number: shot.swing for shot in source.shots}
     shots = tuple(replace(s, swing=swings.get(s.number)) for s in target.shots)
     return replace(target, shots=shots, notes=source.notes)
 
 
 def read_notes(path: Path, last_shot: int) -> SessionNotes:
-    """Read a notes file for a session whose highest shot number is last_shot."""
+    """Read the notes file for a session.
+
+    Args:
+        path: The notes file.
+        last_shot: The highest shot number in the session. "end" in the file means this
+            shot, and no shot can be beyond it.
+
+    Raises:
+        NotesFormatError: The file does not match the template, or lists a shot twice or
+            one that is not in the session.
+        OSError: The file cannot be read.
+    """
     parser = configparser.ConfigParser(
         delimiters=("=",), comment_prefixes=("#",), interpolation=None
     )

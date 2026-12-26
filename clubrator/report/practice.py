@@ -143,22 +143,35 @@ def create_report(
     scatter_plots: bool = False,
     compare: bool = False,
     compared: str | None = None,
+    title: str | None = None,
 ) -> bytes:
     """Build a PDF about the sessions combined, then each of the detailed ones.
 
-    With compare, a comparison of the sessions comes before the detailed ones. A lone
-    session is not combined if it is also detailed, because the tables would be the
-    same. Scatter plots are only for the detailed sessions. The title of a comparison
-    says what is compared, which is worked out from the sessions if it is not given.
+    A lone session is not combined if it is also detailed, because the tables would be
+    the same.
+
+    Args:
+        sessions: The sessions to combine, oldest first.
+        detailed: The sessions to report on one at a time, after the combined ones.
+        metric: The distance to use.
+        scatter_plots: Whether to add scatter plots to each of the detailed sessions.
+        compare: Whether to compare the sessions, before the detailed ones.
+        compared: What is compared, for the title of a comparison. None works it out
+            from the sessions.
+        title: Replaces the usual title completely. None keeps the usual one.
+
+    Raises:
+        IndexError: There are no sessions to report on.
     """
     if compare:
         first, last = _session_name(sessions[0]), _session_name(sessions[-1])
         compared = compared or f"{len(sessions)} sessions from {first} to {last}"
-        title = f"Session comparison, {compared}"
+        usual_title = f"Session comparison, {compared}"
     else:
-        title = f"Practice report, {_session_name((detailed or sessions)[-1])}"
+        usual_title = f"Practice report, {_session_name((detailed or sessions)[-1])}"
+    title = title or usual_title
     story: list[Flowable] = [
-        Paragraph(title, _TITLE),
+        Paragraph(escape(title), _TITLE),
         _text(f"Distances are {metric_name(metric).lower()}, in metres."),
     ]
     parts: list[list[Flowable]] = []
@@ -200,7 +213,15 @@ def _combined_sessions(
     chosen: bool,
     explain_change: bool,
 ) -> list[Flowable]:
-    """Every shot pooled. Chosen sessions are named, as others may lie between them."""
+    """Every shot pooled. Chosen sessions are named, as others may lie between them.
+
+    Args:
+        sessions: The sessions to pool, oldest first.
+        metric: The distance to use.
+        chosen: Whether these are only some of the sessions, chosen by the user.
+        explain_change: Whether to explain change through a session, which only the
+            reports on each session show.
+    """
     shots = [shot for session in sessions for shot in session.shots]
     if chosen:
         name = "Sessions combined"
@@ -230,7 +251,12 @@ def _combined_sessions(
 def _session_comparison(
     sessions: Sequence[Session], metric: DistanceMetric
 ) -> list[Flowable]:
-    """For each club and swing, a table and box plots with a row for each session."""
+    """For each club and swing, a table and box plots with a row for each session.
+
+    Args:
+        sessions: The sessions to compare.
+        metric: The distance to use.
+    """
     story: list[Flowable] = [
         Paragraph(f"Comparison of {len(sessions)} sessions", _SECTION),
         _text(
@@ -295,7 +321,15 @@ def _compared_swing(
 def _one_session(
     session: Session, metric: DistanceMetric, scatter_plots: bool, first: bool
 ) -> list[Flowable]:
-    """The overview and explanations are only needed if this comes first."""
+    """Everything about one session.
+
+    Args:
+        session: The session to report on.
+        metric: The distance to use.
+        scatter_plots: Whether to add a page of scatter plots for each club.
+        first: Whether this is the start of the report, which is the only place the
+            overview and explanations are needed.
+    """
     name = _session_name(session)
     heading = f"This session, {name}: {len(session.shots)} shots"
     story: list[Flowable] = [Paragraph(heading, _SECTION)]
@@ -317,7 +351,12 @@ def _one_session(
 def _overview(
     analyses: Sequence[ClubAnalysis], metric: DistanceMetric
 ) -> list[Flowable]:
-    """A table of median and spread, with a row for each club and columns of swings."""
+    """A table of median and spread, with a row for each club and columns of swings.
+
+    Args:
+        analyses: The clubs and swings to include, in the order of the rows.
+        metric: The distance to use.
+    """
     measurement = _distances(metric)[0]
     found = {
         (a.summary.club, a.summary.swing): _distribution(a, measurement)
@@ -365,13 +404,21 @@ def _overview(
 
 
 def metric_name(metric: DistanceMetric) -> str:
-    """Such as "Flat carry, range ball"."""
+    """Such as "Flat carry, range ball".
+
+    Args:
+        metric: The distance to name.
+    """
     ball = metric.rpartition("-")[2]
     return f"{_distance_name(metric)}, {ball} ball"
 
 
 def _distance_name(metric: DistanceMetric) -> str:
-    """Such as "Flat carry"."""
+    """Such as "Flat carry".
+
+    Args:
+        metric: The distance to name, without its ball.
+    """
     return metric.rpartition("-")[0].replace("-", " ").capitalize()
 
 
@@ -398,7 +445,12 @@ def _swing_warning(analyses: Sequence[ClubAnalysis]) -> list[Flowable]:
 
 
 def _explanations(metric: DistanceMetric, explain_change: bool) -> list[Flowable]:
-    """What the club chapters show, given once so that no chapter repeats it."""
+    """What the club chapters show, given once so that no chapter repeats it.
+
+    Args:
+        metric: The distance used in the report.
+        explain_change: Whether to explain change through a session.
+    """
     explanations = [
         (
             "Distance and consistency",
@@ -450,8 +502,13 @@ def _club_chapters(
 ) -> list[Flowable]:
     """Everything about each club in turn, with each club starting a page.
 
-    The source says which shots these are, because the same club can have a chapter for
-    the combined sessions and for each session.
+    Args:
+        analyses: The clubs and swings to include, with those of a club together.
+        metric: The distance to use.
+        source: Which shots these are, because the same club can have a chapter for the
+            combined sessions and for each session.
+        one_session: Whether to show change through the session.
+        scatter_plots: Whether to add a page of scatter plots for each club.
     """
     measurements = [(m, "Distance (m)") for m in _distances(metric)]
     measurements.append((_LAUNCH_ANGLE, "Angle (degrees)"))
@@ -584,7 +641,11 @@ def _distribution(analysis: ClubAnalysis, measurement: Measurement) -> Distribut
 
 
 def _distances(metric: DistanceMetric) -> list[Measurement]:
-    """The chosen metric, then the total distance."""
+    """The chosen metric, then the total distance.
+
+    Args:
+        metric: The chosen metric. If it is the total distance, it is given only once.
+    """
     return [
         Measurement(metric_name(m), "m", partial(Shot.distance, metric=m))
         for m in dict.fromkeys([metric, DistanceMetric.FLAT_TOTAL_RANGE])
@@ -621,7 +682,12 @@ def _scatter_page(
 
 
 def _figures(texts: Sequence[str], shots: int) -> list[_Figure]:
-    """Cells that are all worked out from the same number of shots."""
+    """Cells that are all worked out from the same number of shots.
+
+    Args:
+        texts: The text of each cell.
+        shots: How many shots are behind them all.
+    """
     return [_Figure(text, shots) for text in texts]
 
 
@@ -630,7 +696,11 @@ def _has_low_counts(rows: Sequence[_Row]) -> bool:
 
 
 def _low_count_note(blocks: Sequence[_TableBlock]) -> list[Flowable]:
-    """One note for all of the tables, if any figure is in italics."""
+    """One note for all of the tables, if any figure is in italics.
+
+    Args:
+        blocks: The tables the note is for.
+    """
     if not any(block.has_low_counts for block in blocks):
         return []
     note = (
@@ -640,7 +710,13 @@ def _low_count_note(blocks: Sequence[_TableBlock]) -> list[Flowable]:
 
 
 def _grid(label: str, headings: Sequence[str], rows: Sequence[_Row]) -> Table:
-    """A table with a column of labels, then columns of figures."""
+    """A table with a column of labels, then columns of figures.
+
+    Args:
+        label: The heading of the column of labels.
+        headings: The headings of the other columns.
+        rows: The cells of each row, starting with its label.
+    """
     italics = [
         ("FONTNAME", (column, row), (column, row), "Helvetica-Oblique")
         for row, cells in enumerate(rows, start=1)  # the headings are row 0
@@ -674,7 +750,11 @@ def _one_decimal(value: float | None) -> str:
 
 
 def _cutoff(value: float | None) -> str:
-    """A cut-off at or below zero can never be reached."""
+    """A cut-off at or below zero can never be reached.
+
+    Args:
+        value: The cut-off, or None if there is none.
+    """
     return "none" if value is not None and value <= 0 else _one_decimal(value)
 
 

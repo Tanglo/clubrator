@@ -42,6 +42,13 @@ def _unescape(string: bytes) -> str:
     return re.sub(rb"\\(.)", rb"\1", string).decode("cp1252")
 
 
+def test_title_can_be_given(sessions: list[Session]) -> None:
+    pdf = create_report(sessions, title="Lee <& friends>")
+    assert b"/Title (Lee <& friends>)" in pdf
+    # Each special character starts a new string.
+    assert page_text(pdf)[0].startswith("Lee <\n& friends\n>\nDistances are")
+
+
 def test_report_covers_everything_then_the_session(sessions: list[Session]) -> None:
     text = "\n".join(page_text(create_report(sessions, [sessions[1]])))
     assert "Practice report, 12 January 2026" in text

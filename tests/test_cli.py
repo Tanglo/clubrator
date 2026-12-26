@@ -293,6 +293,20 @@ def test_default_report_is_named_after_the_day_it_is_run(
 
 
 @pytest.mark.usefixtures("stored")
+def test_title_of_the_default_report_has_the_day_it_is_run(folder: Path) -> None:
+    assert main(["report"]) == 0
+    pdf = (folder / "report summary 20260301.pdf").read_bytes()
+    assert b"/Title (Summary report, 1 March 2026)" in pdf
+
+
+@pytest.mark.usefixtures("stored")
+def test_title_of_all_sessions_matches_its_filename(folder: Path) -> None:
+    assert main(["report", "--all-sessions"]) == 0
+    pdf = (folder / "report all sessions 20260301.pdf").read_bytes()
+    assert b"/Title (Practice report, all sessions, 1 March 2026)" in pdf
+
+
+@pytest.mark.usefixtures("stored")
 def test_report_session_and_output_can_be_chosen(folder: Path) -> None:
     assert main(["report", "--session", "20260105", "--output", "mine.pdf"]) == 0
     assert b"Practice report, 5 January 2026" in (folder / "mine.pdf").read_bytes()
@@ -353,6 +367,7 @@ def test_report_contents_can_be_chosen(
         plots: bool,
         compared: bool,
         label: str | None,
+        title: str | None,
     ) -> bytes:
         days = [[s.date.day for s in some] for some in (everything, chosen)]
         calls.append((*days, plots, compared))

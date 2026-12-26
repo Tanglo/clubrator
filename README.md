@@ -13,9 +13,9 @@ python -m pip install --upgrade pip
 python -m pip install --editable . --group dev
 ```
 
-This installs the `clubrator` command, plus pytest, Ruff and mypy. Edits to the source
-take effect without reinstalling, but run the last command again if the dependencies in
-`pyproject.toml` change.
+This installs the `clubrator` command, plus pytest, Ruff, mypy and pdoc. Edits to the
+source take effect without reinstalling, but run the last command again if the
+dependencies in `pyproject.toml` change.
 
 ## Session files
 Inrange exports every session under the same name, so add the date to the end of
@@ -61,17 +61,23 @@ clubrator summary --min-distance 50
 | `--full-report` | `report` | Adds a report on each session compared |
 | `--scatter-plot` | `report` | Adds scatter plots to each session's report |
 | `--output FILE` | `report` | Where to write the PDF |
-| `--help` | all | Lists the options of a command, such as `clubrator report --help` |
+| `--help`, `-h` | all | Lists the options of a command, such as `clubrator report --help` |
 
 - `--session` and `--all-sessions` cannot be used together.
 - `--full-report` needs `--session`.
 - `--scatter-plot` needs a report on at least one session: a single `--session`,
   `--full-report` or `--all-sessions`.
 
-The metrics are `flat-carry-range` (the default), `carry-range`, `flat-total-range` and
-`total-range`, and the same four ending in `-premium`. "Range" is the range ball as hit,
-and "premium" is Inrange's conversion to a premium ball. Flat distances let sessions hit
-from different floors of a range be compared.
+The metrics are:
+
+| Range ball, as hit | Inrange's conversion to a premium ball |
+|---|---|
+| `flat-carry-range` (the default) | `flat-carry-premium` |
+| `carry-range` | `carry-premium` |
+| `flat-total-range` | `flat-total-premium` |
+| `total-range` | `total-premium` |
+
+Flat distances let sessions hit from different floors of a range be compared.
 
 ### Importing
 `import` takes one `.csv`, or a folder of them. It does not look in subfolders.
@@ -116,9 +122,9 @@ the report:
 A list too long for a filename is shortened, such as `comparison 30 sessions from 20260105
 to 20261221.pdf`. If the file already exists, you are asked before it is replaced.
 
-The title of a comparison gives the same dates as its filename. A range includes both of
-its dates. Ranges and single sessions can be mixed in one list. If only one session
-matches, the report is the same as for a single session.
+The title inside each report gives the same dates as its filename in the table. A range
+includes both of its dates. Ranges and single sessions can be mixed in one list. If only
+one session matches, the report is the same as for a single session.
 
 A comparison starts with the chosen sessions combined, then has a table and box plots
 of distance for each club and swing, with a row for each session.
@@ -173,6 +179,30 @@ write a database.
   been empty in every export seen so far. They are kept as unparsed text until their
   format is known.
 - Only exports in metres and km/h are supported.
+
+## Code documentation
+[docs/architecture.md](docs/architecture.md) explains how the parts fit together, the
+database format and the reasons for the main decisions.
+
+[pdoc](https://pdoc.dev/) builds web pages from the docstrings:
+
+```sh
+python -m pdoc --docformat google --output-directory html \
+  clubrator clubrator.cli clubrator.core clubrator.importers clubrator.storage \
+  clubrator.report clubrator.report.practice clubrator.report.boxplot \
+  clubrator.report.scatter clubrator.report.style
+```
+
+Open `html/index.html` to read them. The folder is ignored by git. To see changes as you
+edit, leave out `--output-directory html`, which opens the pages in a browser and keeps
+them up to date.
+
+`clubrator` and `clubrator.report` are the public API. The report's modules are listed one
+by one because pdoc leaves out anything a package does not make public.
+
+Docstrings have an `Args` section for every parameter, and a `Raises` section for the
+errors a caller should expect. A test checks that `Args` matches the parameters, but
+nothing checks `Raises`.
 
 ## Checks
 ```sh

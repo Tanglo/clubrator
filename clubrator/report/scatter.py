@@ -27,9 +27,13 @@ class Measurement:
     """Something to plot. Signed values get an axis centred on zero."""
 
     title: str
+    """What is measured."""
     unit: str
+    """The unit, shown in brackets after the title."""
     value: Callable[[Shot], float | None]
+    """Gives the value for a shot, or None if it has none."""
     signed: bool = False
+    """Whether values can be negative, such as for left and right."""
 
 
 def scatter(
@@ -39,7 +43,15 @@ def scatter(
     width: float,
     height: float,
 ) -> Drawing:
-    """Plot shots, with a marker for each swing type and a ring around mishits."""
+    """Plot shots, with a marker for each swing type and a ring around mishits.
+
+    Args:
+        shots: The shots to plot. The title counts any without a value.
+        mishits: Which of the shots to ring.
+        measurement: What to plot against shot number.
+        width: The width of the drawing, in points.
+        height: The height of the drawing, in points.
+    """
     values = {
         shot: value for shot in shots if (value := measurement.value(shot)) is not None
     }
@@ -98,6 +110,13 @@ def scatter(
 def legend(
     swings: Collection[SwingType | None], has_mishits: bool, width: float
 ) -> Drawing:
+    """Draw the key to the markers used by scatter.
+
+    Args:
+        swings: The swing types to include. None is a swing that was not recorded.
+        has_mishits: Whether to include the ring around mishits.
+        width: The width of the drawing, in points.
+    """
     entries = [
         (_swing_marker(swing), swing or "not recorded")
         for swing in _SWING_SHAPES

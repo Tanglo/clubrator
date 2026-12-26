@@ -12,7 +12,7 @@ from clubrator import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
-QUARTER, HALF, FULL = SwingType
+QUARTER, HALF, FULL = SwingType.QUARTER, SwingType.HALF, SwingType.FULL
 
 
 @pytest.fixture

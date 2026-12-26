@@ -1,3 +1,5 @@
+"""Shots and sessions, and the choices of distance and swing type."""
+
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -30,41 +32,71 @@ class SwingType(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class Shot:
-    """One shot. Distances are in metres, and None means no value was recorded."""
+    """One shot. None means no value was recorded.
+
+    "Flat", "range ball" and "premium ball" are explained under DistanceMetric. The
+    fields ending in _raw have been empty in every export seen so far. They are kept as
+    text until their format is known.
+    """
 
     number: int
+    """The shot number in the export."""
     club: str
+    """The club name as Inrange gives it, or "Unknown" if there was none."""
 
     carry_range_m: float | None
+    """Carry with the range ball, in metres."""
     flat_carry_range_m: float | None
+    """Flat carry with the range ball, in metres."""
     carry_premium_m: float | None
+    """Carry converted to a premium ball, in metres."""
     flat_carry_premium_m: float | None
+    """Flat carry converted to a premium ball, in metres."""
     total_range_m: float | None
+    """Total distance with the range ball, in metres."""
     flat_total_range_m: float | None
+    """Flat total distance with the range ball, in metres."""
     total_premium_m: float | None
+    """Total distance converted to a premium ball, in metres."""
     flat_total_premium_m: float | None
+    """Flat total distance converted to a premium ball, in metres."""
 
     apex_range_m: float | None
+    """Greatest height with the range ball, in metres."""
     apex_premium_m: float | None
+    """Greatest height converted to a premium ball, in metres."""
     ball_speed_range_kph: float | None
+    """Ball speed with the range ball, in km/h."""
     ball_speed_premium_kph: float | None
+    """Ball speed converted to a premium ball, in km/h."""
     launch_angle_range_deg: float | None
+    """Launch angle with the range ball, in degrees."""
     launch_angle_premium_deg: float | None
+    """Launch angle converted to a premium ball, in degrees."""
 
-    # Positive is right, negative is left. Inrange does not state the unit.
     curve: float | None
+    """Positive is right, negative is left. Inrange does not state the unit."""
 
-    # Empty in every export seen so far, so the format is unknown. Kept as text.
     strokes_gained_raw: str | None
+    """Strokes gained, as unparsed text."""
     launch_direction_raw: str | None
+    """Launch direction, as unparsed text."""
     from_centre_raw: str | None
+    """Distance from the centre, as unparsed text."""
     proximity_to_hole_raw: str | None
+    """Distance from the hole, as unparsed text."""
     target_raw: str | None
+    """The target, as unparsed text."""
 
-    # From the player's notes. None means the swing was not recorded.
     swing: SwingType | None = None
+    """From the player's notes. None means the swing was not recorded."""
 
     def distance(self, metric: DistanceMetric) -> float | None:
+        """One of the distances of this shot, in metres, or None if it was not recorded.
+
+        Args:
+            metric: Which distance to give.
+        """
         match metric:
             case DistanceMetric.CARRY_RANGE:
                 return self.carry_range_m
@@ -89,6 +121,10 @@ class Session:
     """The shots from one export. Sequence separates sessions on the same day."""
 
     date: date
+    """The day of the session, from the filename of the export."""
     sequence: int
+    """Which session of that day it is, from 1."""
     shots: tuple[Shot, ...]
+    """The shots, in the order of the export."""
     notes: str | None = None
+    """Free text from the player's notes file, or None without any."""

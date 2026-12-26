@@ -24,8 +24,11 @@ class Box:
     """One row, coloured by swing, and labelled with it unless a label is given."""
 
     swing: SwingType | None
+    """The swing type, or None if it was not recorded."""
     distribution: Distribution
+    """The values to draw."""
     label: str | None = None
+    """Replaces the swing type as the label."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,11 +36,17 @@ class Scale:
     """The ends of an axis, which can be shared so that charts can be compared."""
 
     low: float
+    """The lowest value on the axis."""
     high: float
+    """The highest value on the axis."""
 
 
 def scale_for(distributions: Iterable[Distribution]) -> Scale | None:
-    """A scale from zero that fits every value, or None if there are no values."""
+    """A scale from zero that fits every value, or None if there are no values.
+
+    Args:
+        distributions: Everything to be plotted on the scale.
+    """
     ends = [
         end for d in distributions for end in (d.lowest, d.highest) if end is not None
     ]
@@ -50,6 +59,14 @@ def scale_for(distributions: Iterable[Distribution]) -> Scale | None:
 def box_plot(
     boxes: Sequence[Box], scale: Scale, axis_label: str, width: float
 ) -> Drawing:
+    """Draw a row for each box, from top to bottom, above one axis.
+
+    Args:
+        boxes: The rows. One without any values has only its label.
+        scale: The ends of the axis, which are rounded outwards.
+        axis_label: What the axis shows, with its unit.
+        width: The width of the drawing, in points. The height depends on the rows.
+    """
     rows_height = len(boxes) * _ROW_HEIGHT
     drawing = Drawing(width, _AXIS_HEIGHT + rows_height)
 

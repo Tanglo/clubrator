@@ -8,7 +8,7 @@ from clubrator.importers.notes import read_notes
 
 ROOT = Path(__file__).parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
-QUARTER, HALF, FULL = SwingType
+QUARTER, HALF, FULL = SwingType.QUARTER, SwingType.HALF, SwingType.FULL
 
 
 def write_notes(folder: Path, text: str) -> Path:

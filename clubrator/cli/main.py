@@ -1,3 +1,5 @@
+"""The `clubrator` command: import, summary and report."""
+
 import argparse
 import math
 import re
@@ -37,6 +39,21 @@ class _Choice:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the command line tool.
+
+    Problems with a database, export, notes file or other file are printed as errors,
+    not raised.
+
+    Args:
+        argv: The arguments, without the program name. None uses those the program was
+            started with.
+
+    Returns:
+        The exit status: 0 for success, or 1 if anything went wrong.
+
+    Raises:
+        SystemExit: The arguments are not valid, or help was asked for.
+    """
     args = _build_parser().parse_args(argv)
     run: Callable[[argparse.Namespace], int] = args.run
     try:
@@ -166,23 +183,32 @@ def _report(args: argparse.Namespace) -> int:
         )
         return 1
 
-    compared = None
+    today = _today()
+    compared = title = None
     if compare:
         label, compared = _comparison_labels(choices, sessions)
         name = f"comparison {label}"
     elif one_chosen:
         name = f"report {_file_date(sessions[0].date, sessions[0].sequence)}"
     elif args.all_sessions:
-        name = f"report all sessions {_today():%Y%m%d}"
+        name = f"report all sessions {_file_date(today, 1)}"
+        title = f"Practice report, all sessions, {_title_date(today, 1)}"
     else:
-        name = f"report summary {_today():%Y%m%d}"
+        name = f"report summary {_file_date(today, 1)}"
+        title = f"Summary report, {_title_date(today, 1)}"
     output: Path = args.output or Path(f"{name}.pdf")
     if output.exists() and not _confirm(f"{output} already exists. Replace it?"):
         print("clubrator: error: report not written", file=sys.stderr)
         return 1
     output.write_bytes(
         create_report(
-            sessions, detailed, args.metric, args.scatter_plot, compare, compared
+            sessions,
+            detailed,
+            args.metric,
+            args.scatter_plot,
+            compare,
+            compared,
+            title,
         )
     )
     print(f"Report written to {output.absolute()}")
@@ -190,7 +216,15 @@ def _report(args: argparse.Namespace) -> int:
 
 
 def _database_is_ready(path: Path) -> bool:
-    """Offer to create the database if it is missing."""
+    """Offer to create the database if it is missing.
+
+    Args:
+        path: The database file.
+
+    Raises:
+        DatabaseError: The new database cannot be set up.
+        OSError: The new file cannot be created.
+    """
     if path.exists():
         return True
     if not _confirm(f"No database at {path.absolute()}. Create a blank one?"):
@@ -224,12 +258,22 @@ def _name(session: Session) -> str:
 
 
 def _file_date(day: date, sequence: float) -> str:
-    """Such as 20261221, or 20261221-2 for a second session that day."""
+    """Such as 20261221, or 20261221-2 for a second session that day.
+
+    Args:
+        day: The date of the session.
+        sequence: Which session of that day it is, from 1.
+    """
     return f"{day:%Y%m%d}" + (f"-{sequence}" if sequence != 1 else "")
 
 
 def _title_date(day: date, sequence: float) -> str:
-    """Such as 21 December 2026, or 21 December 2026 (2)."""
+    """Such as 21 December 2026, or 21 December 2026 (2).
+
+    Args:
+        day: The date of the session.
+        sequence: Which session of that day it is, from 1.
+    """
     return f"{day.day} {day:%B %Y}" + (f" ({sequence})" if sequence != 1 else "")
 
 
@@ -241,6 +285,10 @@ def _comparison_labels(
     These give the dates, ranges and lists chosen, such as "20261201 to 20261214,
     20261221". Filenames are limited to 255 characters, so both give only the ends of a
     long list.
+
+    Args:
+        choices: What the user asked for.
+        sessions: The sessions that matched, oldest first.
     """
     ordered = sorted(choices, key=lambda choice: (choice.first, choice.last))
 
@@ -269,7 +317,12 @@ def _today() -> date:
 
 
 def _remarks(summaries: Sequence[ClubSummary], min_distance: float | None) -> list[str]:
-    """Say what the table leaves out."""
+    """Say what the table leaves out.
+
+    Args:
+        summaries: The rows of the table.
+        min_distance: The shortest distance included, in metres. None includes all.
+    """
     remarks = []
     below = sum(s.below_minimum for s in summaries)
     if below:

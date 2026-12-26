@@ -63,7 +63,16 @@ class DatabaseError(Exception):
 
 
 def create_database(path: str | PathLike[str]) -> None:
-    """Create a blank database. An existing file is never overwritten."""
+    """Create a blank database. An existing file is never overwritten.
+
+    Args:
+        path: The file to create, in a folder that exists.
+
+    Raises:
+        FileExistsError: There is already a file at the path.
+        OSError: The file cannot be created.
+        DatabaseError: The file was created, but the database could not be set up.
+    """
     path = Path(path)
     path.open("xb").close()
     with _connect(path) as connection:
@@ -71,7 +80,16 @@ def create_database(path: str | PathLike[str]) -> None:
 
 
 def load_sessions(path: str | PathLike[str]) -> list[Session]:
-    """Read every session in a database, oldest first."""
+    """Read every session in a database, oldest first.
+
+    Args:
+        path: The database file.
+
+    Raises:
+        FileNotFoundError: There is no such file.
+        DatabaseError: The file is not a Clubrator database, is from an unsupported
+            version, or cannot be read.
+    """
     path = Path(path)
     with _open(path) as connection:
         sessions = connection.execute(
@@ -101,6 +119,15 @@ def save_sessions(path: str | PathLike[str], sessions: Iterable[Session]) -> Non
     """Add sessions to a database, replacing any with the same date and sequence.
 
     Other sessions in the database are kept. If anything fails, nothing is changed.
+
+    Args:
+        path: The database file, which must exist.
+        sessions: The sessions to add.
+
+    Raises:
+        FileNotFoundError: There is no such file.
+        DatabaseError: The file is not a Clubrator database, is from an unsupported
+            version, or cannot be changed.
     """
     path = Path(path)
     columns = ", ".join(_SHOT_COLUMNS)
@@ -126,7 +153,16 @@ def save_sessions(path: str | PathLike[str], sessions: Iterable[Session]) -> Non
 
 @contextmanager
 def _open(path: Path) -> Iterator[sqlite3.Connection]:
-    """Connect to an existing database, after checking that it is one of ours."""
+    """Connect to an existing database, after checking that it is one of ours.
+
+    Args:
+        path: The database file.
+
+    Raises:
+        FileNotFoundError: There is no such file.
+        DatabaseError: The file is not a Clubrator database, is from an unsupported
+            version, or cannot be used.
+    """
     if not path.exists():
         raise FileNotFoundError(f"{path}: no such database")
     with _connect(path) as connection:
@@ -147,6 +183,13 @@ def _connect(path: Path) -> Iterator[sqlite3.Connection]:
     """Commit on success, roll back on failure, and always close.
 
     The mode stops SQLite from creating a missing file.
+
+    Args:
+        path: The database file, which is not checked.
+
+    Raises:
+        DatabaseError: SQLite reports an error, or a ValueError is raised while the
+            connection is in use.
     """
     try:
         uri = f"{path.resolve().as_uri()}?mode=rw"
