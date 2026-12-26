@@ -1,5 +1,15 @@
-# clubrator
+# Clubrator
 A toolset for analysing and visualising data from the inrange app for golf.
+
+## Roadmap
+Currently only implemented as a command line tool, the following are planned:
+ - A native user interface for MacOS.
+ - A native user interface for Linux.
+ - A native user interface for Windows.
+
+Possibly future apps include:
+ - iOS; and
+ - Android.
 
 ## Setup
 Needs Python 3.12 or later. The only runtime dependency is
@@ -19,16 +29,16 @@ dependencies in `pyproject.toml` change.
 
 ## Session files
 Inrange exports every session under the same name, so add the date to the end of
-each filename as `YYYYMMDD`. For a second session on the same day, add `-2`:
+each filename as `YYYYMMDD`. For a second session on the same day, add a hypenated number, e.g. `-2` for the second session, `-3` for the third, etc:
 
 ```
 shot_data 20261221.csv
 shot_data 20261221-2.csv
+shot_data 20261221-3.csv
 ```
 
 ### Swing types
-Inrange does not record swing type. To split a session into quarter, half and full
-swings, copy `templates/session notes template.txt` next to the export and give it the
+Inrange does not record swing type. To split a session into swing types, copy `templates/session notes template.txt` next to the export and give it the
 same name, ending in `.txt`:
 
 ```
@@ -49,42 +59,12 @@ clubrator summary --metric carry-premium
 clubrator summary --min-distance 50
 ```
 
-### Options
-
-| Option | Commands | Effect |
-|---|---|---|
-| `--database FILE` | all | The database to use, in place of `clubrator.db` |
-| `--metric METRIC` | `summary`, `report` | The distance to use, from the list below |
-| `--min-distance METRES` | `summary` | Leaves out shots shorter than this |
-| `--session YYYYMMDD ...` | `report` | Reports on one session, or compares a range or list |
-| `--all-sessions` | `report` | Adds a report on every session |
-| `--full-report` | `report` | Adds a report on each session compared |
-| `--scatter-plot` | `report` | Adds scatter plots to each session's report |
-| `--output FILE` | `report` | Where to write the PDF |
-| `--help`, `-h` | all | Lists the options of a command, such as `clubrator report --help` |
-
-- `--session` and `--all-sessions` cannot be used together.
-- `--full-report` needs `--session`.
-- `--scatter-plot` needs a report on at least one session: a single `--session`,
-  `--full-report` or `--all-sessions`.
-
-The metrics are:
-
-| Range ball, as hit | Inrange's conversion to a premium ball |
-|---|---|
-| `flat-carry-range` (the default) | `flat-carry-premium` |
-| `carry-range` | `carry-premium` |
-| `flat-total-range` | `flat-total-premium` |
-| `total-range` | `total-premium` |
-
-Flat distances let sessions hit from different floors of a range be compared.
-
 ### Importing
 `import` takes one `.csv`, or a folder of them. It does not look in subfolders.
 
 Sessions are kept in `clubrator.db` in the current folder. Use `--database FILE` with
-any command to choose another file. If the file is missing, you are asked whether to
-create a blank one.
+any command to choose another file. If the database file is missing, you are asked whether to
+create a new one.
 
 A session is identified by its date and number. After editing a notes file, import
 that session again. If anything differs from the stored copy, you are warned and asked
@@ -93,19 +73,20 @@ sessions are added either way.
 
 If the notes file is missing when you import a session again, the stored notes and swing
 types are kept, and the import says so. Swing types are matched by shot number. To remove
-stored notes, import the session with a blank copy of the template beside it.
+stored notes, import the session with a blank copy of the notes file.
 
 ### Report
+#### Creating a report
 ```sh
-clubrator report                      # all sessions combined
-clubrator report --all-sessions       # then a report on every session
-clubrator report --session 20261221   # one session, or 20261221-2 for a second
+clubrator report                      # a summary report of all sessions combined
+clubrator report --all-sessions       # the summary report, followed by a report on every session in the database
+clubrator report --session 20261221   # a report on one session, use 20261221-2 for a report on the second
                                       # session that day
-clubrator report --session 20261201..20261221          # compare a range of dates
-clubrator report --session 20261207 20261214 20261221  # compare a list
-clubrator report --session 20261201..20261221 --full-report  # with a report on each
-clubrator report --session 20261221 --scatter-plot
-clubrator report --output "my report.pdf"
+clubrator report --session 20261201..20261221          # compare all sessions from between a range of dates
+clubrator report --session 20261207 20261214 20261221  # compare a list of specific sessions
+clubrator report --session 20261201..20261221 --full-report  # the full report flag adds session comparision reports
+clubrator report --session 20261221 --scatter-plot  #adds scatter plots of shot carry to the session reports
+clubrator report --output "my report.pdf" #specifiy the filename for the report
 ```
 
 This writes a PDF in the current folder. Unless `--output` is given, it is named after
@@ -113,24 +94,23 @@ the report:
 
 | Report | Filename | Date |
 |---|---|---|
-| Default | `report summary 20261226.pdf` | The day it is run |
-| `--all-sessions` | `report all sessions 20261226.pdf` | The day it is run |
-| One session | `report 20261221.pdf` | The session |
-| Range | `comparison 20261201 to 20261221.pdf` | The range given |
-| List | `comparison 20261207, 20261214, 20261221.pdf` | The sessions given |
+| Default | `report summary 20261226.pdf` | When the report is run |
+| `--all-sessions` | `report all sessions 20261226.pdf` | When the report is run |
+| One session | `report 20261221.pdf` | The session being reported |
+| Range | `comparison 20261201 to 20261221.pdf` | The specified range |
+| List | `comparison 20261207, 20261214, 20261221.pdf` | The specified sessions |
 
 A list too long for a filename is shortened, such as `comparison 30 sessions from 20260105
-to 20261221.pdf`. If the file already exists, you are asked before it is replaced.
+to 20261221.pdf`.
 
-The title inside each report gives the same dates as its filename in the table. A range
-includes both of its dates. Ranges and single sessions can be mixed in one list. If only
-one session matches, the report is the same as for a single session.
+If the file already exists, you are asked before it is replaced.
+
+#### Structure of a report
+Every report starts with an overview: a table of the median and spread of distance, by
+club and swing, then an explanation of the rest of the report.
 
 A comparison starts with the chosen sessions combined, then has a table and box plots
 of distance for each club and swing, with a row for each session.
-
-Every report starts with an overview: a table of the median and spread of distance, by
-club and swing, then an explanation of the rest of the report.
 
 The combined sessions, and each session reported on, then have a chapter for each club,
 starting on a new page. Each chapter covers:
@@ -145,39 +125,43 @@ starting on a new page. Each chapter covers:
 - **Scatter plots:** flat carry, flat total, apex, launch angle and curve by shot number,
   on a page of their own. Only in the reports on each session, with `--scatter-plot`.
 
-Figures worked out from fewer than 10 shots are in italics in every table, because they
-are unreliable. What counts is the shots behind each figure, so the median of three
-mishits is in italics even when the club has many shots.
+Figures worked out from fewer than 10 shots are in italics in every table.   Mishits are frequently italicised becauset theire are often few of them.
 
-`--metric` changes the distance used throughout, in place of flat carry. Flat total,
-apex and launch angle are always for the range ball.
+### Options
 
-From Python:
+| Option | Commands | Effect |
+|---|---|---|
+| `--database FILE` | all | The database to use, in place of `clubrator.db` |
+| `--metric METRIC` | `summary`, `report` | The distance to use, from the metrics list below |
+| `--min-distance METRES` | `summary` | Leaves out shots shorter than this |
+| `--session YYYYMMDD ...` | `report` | Reports on one session, or compares a range or list |
+| `--all-sessions` | `report` | Adds a report on every session |
+| `--full-report` | `report` | Adds a report on each session compared |
+| `--scatter-plot` | `report` | Adds scatter plots to each session's report |
+| `--output FILE` | `report` | Where to write the PDF |
+| `--help`, `-h` | all | Lists the options of a command, such as `clubrator report --help` |
 
-```python
-from clubrator import DistanceMetric, load_sessions, summarise_by_club
+- `--session` and `--all-sessions` cannot be used together.
+- `--full-report` needs `--session`.
+- `--scatter-plot` needs a report on at least one session: a single `--session`,
+  `--full-report` or `--all-sessions`.
 
-sessions = load_sessions("clubrator.db")
-shots = [shot for session in sessions for shot in session.shots]
-for row in summarise_by_club(shots, metric=DistanceMetric.FLAT_CARRY_RANGE):
-    print(row.club, row.swing, row.shots, row.median)
-```
+#### Metrics
 
-`analyse_by_club`, `compare_sessions`, `describe` and `medians_by_third` give the numbers
-behind the report, and `create_report`, from `clubrator.report`, returns the PDF as
-bytes. `read_sessions` reads exports directly. `create_database` and `save_sessions`
-write a database.
+| Range ball, as hit | Inrange's conversion to a premium ball |
+|---|---|
+| `flat-carry-range` (the default) | `flat-carry-premium` |
+| `carry-range` | `carry-premium` |
+| `flat-total-range` | `flat-total-premium` |
+| `total-range` | `total-premium` |
+
+Flat distances are adjusted by the Inrange system to let sessions hit from different floors of a driving range be compared.
 
 ## Known limits
-- A wide spread hides mishits: the cut-off falls so low that no shot can be below it.
 - Reports can only show Western European characters. Others appear as black squares.
 - There is no command to remove a session from the database.
-- Kept swing types are matched by shot number. If a session is replaced by an export
-  whose shots are numbered differently, some could get the wrong swing type.
 - Quarter, half and full are the only swing types.
-- Strokes gained, launch direction, from centre, proximity to hole and target have
-  been empty in every export seen so far. They are kept as unparsed text until their
-  format is known.
+- Strokes gained, launch direction, from centre, proximity to hole and target are in the some Inrange exports, but are not yet implemented.
 - Only exports in metres and km/h are supported.
 
 ## Code documentation
@@ -212,7 +196,7 @@ python -m ruff format --check .
 python -m mypy
 ```
 
-The files in `tests/fixtures/` are made up. Real exports are ignored by git.
+The files in `tests/fixtures/` are simulated data. Other Inrange exports and reports are intended to be ignored by git to reduce the risk of contributors uploading their own exports to the repo.
 
 The five sessions in `tests/fixtures/full bag/` are written by
 `tests/simulate_sessions.py`, which gives the same files every time. After changing it, run
