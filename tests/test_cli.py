@@ -1,4 +1,5 @@
 import shutil
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("builtins.input", unexpected)
+    monkeypatch.setattr("clubrator.cli.main._today", lambda: date(2026, 3, 1))
     return tmp_path
 
 
@@ -178,7 +180,8 @@ def test_stored_session_is_kept_unless_confirmed(
     before = load_sessions("clubrator.db")
     capsys.readouterr()
 
-    (exports / "shot_data 20260112.txt").unlink()
+    notes = exports / "shot_data 20260112.txt"
+    notes.write_text("[swings]\n1 = full\n", encoding="utf-8")
     reply(monkeypatch, "")
     assert main(["import", str(exports)]) == 0
     assert capsys.readouterr().out.splitlines() == [
@@ -186,6 +189,72 @@ def test_stored_session_is_kept_unless_confirmed(
         "Kept:      2026-01-12   Shots: 4   With swing type: 3",
     ]
     assert load_sessions("clubrator.db")[1:] == before
+
+
+def test_stored_notes_are_kept_without_a_notes_file(
+    stored: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = load_sessions(stored)
+    for name in ("shot_data 20260105.csv", "shot_data 20260112.csv"):
+        shutil.copy(Path(FIXTURES) / name, folder)
+    assert main(["import", str(folder)]) == 0  # nothing changes, so it does not ask
+    # The first session has no stored notes to keep, so nothing is said about them.
+    assert capsys.readouterr().out.splitlines() == [
+        "Unchanged: 2026-01-05   Shots: 5   With swing type: 0",
+        "Unchanged: 2026-01-12   Shots: 4   With swing type: 3"
+        "   (no notes file, so the stored notes are kept)",
+    ]
+    assert load_sessions(stored) == before
+
+
+@pytest.mark.parametrize("answer", ["y", "n"])
+def test_stored_notes_are_kept_when_shots_are_replaced(
+    stored: Path,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+) -> None:
+    """The new export has lost shot 2, so the notes must follow the shot numbers."""
+    [_, before] = load_sessions(stored)
+    lines = (Path(FIXTURES) / "shot_data 20260112.csv").read_text("utf-8").splitlines()
+    export = folder / "shot_data 20260112.csv"
+    export.write_text("\n".join([*lines[:2], *lines[3:]]), encoding="utf-8")
+    questions = []
+
+    def respond(question: str) -> str:
+        questions.append(question)
+        return answer
+
+    monkeypatch.setattr("builtins.input", respond)
+    assert main(["import", str(export)]) == 0
+    assert questions == ["Replace the stored copies, but keep their notes? [y/N] "]
+    output = capsys.readouterr()
+    remark = "   (no notes file, so the stored notes are kept)"
+    assert f"new:    Shots: 3   With swing type: 2{remark}\n" in output.err
+    [_, after] = load_sessions(stored)
+    if answer == "n":
+        assert output.out == "Kept:      2026-01-12   Shots: 4   With swing type: 3\n"
+        assert after == before
+        return
+    assert output.out == (
+        f"Replaced:  2026-01-12   Shots: 3   With swing type: 2{remark}\n"
+    )
+    assert after.notes == before.notes
+    assert after.shots == (before.shots[0], *before.shots[2:])
+
+
+def test_blank_template_removes_stored_notes(
+    stored: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    template = Path(__file__).parent.parent / "templates/session notes template.txt"
+    shutil.copy(template, folder / "shot_data 20260112.txt")
+    export = shutil.copy(Path(FIXTURES) / "shot_data 20260112.csv", folder)
+    reply(monkeypatch, "y")
+    assert main(["import", str(export)]) == 0
+    [_, after] = load_sessions(stored)
+    assert after.notes is None
+    assert {shot.swing for shot in after.shots} == {None}
 
 
 @pytest.mark.usefixtures("stored")
@@ -214,11 +283,11 @@ def test_unusable_database_is_a_clean_error(
 
 
 @pytest.mark.usefixtures("stored")
-def test_report_is_named_after_the_latest_session(
+def test_default_report_is_named_after_the_day_it_is_run(
     folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["report"]) == 0
-    report = folder / "report 20260112.pdf"
+    report = folder / "report summary 20260301.pdf"
     assert report.read_bytes().startswith(b"%PDF-")
     assert capsys.readouterr().out == f"Report written to {report}\n"
 
@@ -233,8 +302,14 @@ def test_report_session_and_output_can_be_chosen(folder: Path) -> None:
 @pytest.mark.parametrize(
     ("options", "sessions", "detailed", "compare", "name"),
     [
-        ("", [5, 12], [], False, "report 20260112"),
-        ("--all-sessions", [5, 12], [5, 12], False, "report 20260112"),
+        ("", [5, 12], [], False, "report summary 20260301"),
+        (
+            "--all-sessions",
+            [5, 12],
+            [5, 12],
+            False,
+            "report all sessions 20260301",
+        ),
         ("--session 20260105", [5], [5], False, "report 20260105"),
         ("--session 20260101..20260105", [5], [5], False, "report 20260105"),
         (
@@ -249,14 +324,14 @@ def test_report_session_and_output_can_be_chosen(folder: Path) -> None:
             [5, 12],
             [],
             True,
-            "comparison 20260105 to 20260112",
+            "comparison 20260101 to 20260106, 20260105, 20260112",
         ),
         (
             "--session 20260105 20260112 --full-report",
             [5, 12],
             [5, 12],
             True,
-            "comparison 20260105 to 20260112",
+            "comparison 20260105, 20260112",
         ),
     ],
 )
@@ -277,6 +352,7 @@ def test_report_contents_can_be_chosen(
         metric: DistanceMetric,
         plots: bool,
         compared: bool,
+        label: str | None,
     ) -> bytes:
         days = [[s.date.day for s in some] for some in (everything, chosen)]
         calls.append((*days, plots, compared))
@@ -293,6 +369,53 @@ def test_report_contents_can_be_chosen(
         (sessions, detailed, True, compare),
     ]
     assert calls == expected[: len(calls)]
+
+
+@pytest.mark.usefixtures("stored")
+@pytest.mark.parametrize(
+    ("choices", "filename", "title"),
+    [
+        (
+            "20260101..20260131",
+            "20260101 to 20260131",
+            "1 January 2026 to 31 January 2026",
+        ),
+        (
+            "20260112 20260105 20260112-1",
+            "20260105, 20260112",
+            "5 January 2026, 12 January 2026",
+        ),
+        (
+            "20260111..20260114 20260105",
+            "20260105, 20260111 to 20260114",
+            "5 January 2026, 11 January 2026 to 14 January 2026",
+        ),
+    ],
+)
+def test_title_of_a_comparison_matches_its_filename(
+    folder: Path, choices: str, filename: str, title: str
+) -> None:
+    assert main(["report", "--session", *choices.split()]) == 0
+    pdf = (folder / f"comparison {filename}.pdf").read_bytes()
+    assert f"/Title (Session comparison, {title})".encode() in pdf
+
+
+def test_second_session_of_a_day_is_named(stored: Path, folder: Path) -> None:
+    export = folder / "shot_data 20260105-2.csv"
+    shutil.copy(Path(FIXTURES) / "shot_data 20260105.csv", export)
+    assert main(["import", str(export)]) == 0
+    assert main(["report", "--session", "20260105", "20260105-2"]) == 0
+    pdf = (folder / "comparison 20260105, 20260105-2.pdf").read_bytes()
+    assert rb"/Title (Session comparison, 5 January 2026, 5 January 2026 \(2\))" in pdf
+
+
+@pytest.mark.usefixtures("stored")
+def test_name_of_a_long_list_is_shortened(folder: Path) -> None:
+    choices = ["20260105", *(f"20260112..202602{day:02}" for day in range(1, 29))]
+    assert main(["report", "--session", *choices]) == 0
+    name = "comparison 2 sessions from 20260105 to 20260112.pdf"
+    title = b"comparison, 2 sessions from 5 January 2026 to 12 January 2026)"
+    assert title in (folder / name).read_bytes()
 
 
 @pytest.mark.usefixtures("stored")
@@ -340,7 +463,7 @@ def test_unclear_choice_of_sessions(options: str) -> None:
 def test_existing_report_is_replaced_only_if_confirmed(
     folder: Path, monkeypatch: pytest.MonkeyPatch, answer: str, replaced: bool
 ) -> None:
-    report = folder / "report 20260112.pdf"
+    report = folder / "report summary 20260301.pdf"
     report.write_text("precious")
     reply(monkeypatch, answer)
     assert main(["report"]) == (0 if replaced else 1)

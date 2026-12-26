@@ -49,8 +49,10 @@ def test_report_covers_everything_then_the_session(sessions: list[Session]) -> N
     assert "All sessions: 2, with 9 shots" in everything
     assert "Notes: Ground floor, 50% effort = easy" in session
     assert "Notes:" not in everything
-    assert "Change through the session" in session
-    assert "Change through the session" not in everything
+    # Explained at the start, but only sessions have the table.
+    assert "\nChange through the session\n" in session
+    assert "\nChange through the session\n" not in everything
+    assert "Change through the session:" in everything
     for part in (session, everything):
         assert "Flat carry, range ball, no value for 1\n" in part
         assert "Flat total, range ball, no value for 1\n" in part
@@ -103,10 +105,11 @@ def test_overview_marks_low_counts(
 ) -> None:
     shot = replace(sessions[0].shots[0], swing=SwingType.FULL)
     session = replace(sessions[0], shots=(shot,) * count)
-    pdf = create_report([session], [session])
+    pdf = create_report([session])
     assert (b"Helvetica-Oblique" in pdf) is low
-    page = page_text(pdf)[0]
+    page, chapter = page_text(pdf)
     assert ("fewer than 10 shots" in page) is low
+    assert ("fewer than 10 shots" in chapter) is low
     # Swings that were not used have no column, or note.
     assert "Club\nFull\n" in page
     assert "Half" not in page.split("Distance and consistency")[0]
@@ -118,7 +121,8 @@ def test_comparison(sessions: list[Session]) -> None:
     chosen = [*sessions, later]
     pages = page_text(create_report(chosen, compare=True))
     text = "\n".join(pages)
-    assert "Session comparison, 5 January 2026 to 19 January 2026" in pages[0]
+    title = "Session comparison, 3 sessions from 5 January 2026 to 19 January 2026"
+    assert title in pages[0].replace("\n", " ")
     assert "Sessions combined: 3, with " in pages[0]
     assert "Every shot from 5 Jan 2026, 12 Jan 2026, 19 Jan 2026, pooled" in pages[0]
     assert "All sessions" not in text
@@ -180,14 +184,74 @@ def test_scale_starts_at_zero_and_fits_every_value() -> None:
     assert scale_for([describe([None])]) is None
 
 
-def test_each_club_has_its_own_tables(sessions: list[Session]) -> None:
-    text = "\n".join(page_text(create_report(sessions, [sessions[1]])))
-    session = text.split("This session")[1].split("Mishits")[0]
-    nine_iron, seven_iron = session.split("\n7i\n")
-    assert "\n9i\n" in nine_iron
-    for part in (nine_iron, seven_iron):
-        for title in ("Flat carry", "Flat total", "Launch angle"):
-            assert part.count(f"{title}, range ball") == 1
+def test_each_club_has_a_chapter(sessions: list[Session]) -> None:
+    pages = page_text(create_report(sessions, [sessions[1]]))
+    distributions = ["Flat carry, range", "Flat total, range", "Launch angle, range"]
+    tables = [*distributions, "Mishits\nSwing\n", "Curve\nSwing\n"]
+    for source in ("all sessions", "12 January 2026"):
+        for club in ("9i", "7i"):
+            # The footer names the chapter on every page.
+            chapter = "\n".join(p for p in pages if f"{club}, {source}\nPage " in p)
+            for title in tables:
+                assert chapter.count(f"\n{title}") == 1
+            other = {"9i": "7i", "7i": "9i"}[club]
+            assert f"\n{other}, " not in chapter
+
+
+def test_tables_are_explained_once(sessions: list[Session]) -> None:
+    for pdf in (
+        create_report(sessions),
+        create_report(sessions, sessions),
+        create_report(sessions[:1], sessions[:1]),
+    ):
+        pages = page_text(pdf)
+        assert "\n".join(pages).count("Reading the club pages") == 1
+        assert "Reading the club pages" in pages[0]
+
+
+def italics(pdf: bytes) -> list[str]:
+    """The text in italics, except for the word in the note that explains it."""
+    [name] = re.findall(rb"/BaseFont /Helvetica-Oblique.*?/Name /(F\d+)", pdf, re.S)
+    found = []
+    for stream in re.findall(rb"stream\r?\n(.*?)endstream", pdf, re.DOTALL):
+        content = zlib.decompress(base64.a85decode(stream.strip().removesuffix(b"~>")))
+        for font, text in re.findall(
+            rb"/(F\d+) [\d.]+ Tf|\(((?:[^\\()]|\\.)*)\) Tj", content
+        ):
+            if font:
+                current = font
+            elif current == name:
+                found.append(_unescape(text))
+    return [text for text in found if text != "Italics"]
+
+
+def test_low_counts_depend_on_the_shots_behind_each_figure(
+    sessions: list[Session],
+) -> None:
+    """29 shots make thirds of 9, 10 and 10, and here one mishit."""
+    distances = [70.0] * 9 + [80.0] * 10 + [90.0] * 9 + [1.0]
+    shots = tuple(
+        replace(
+            sessions[0].shots[0],
+            number=number,
+            swing=SwingType.FULL,
+            flat_carry_range_m=distance,
+        )
+        for number, distance in enumerate(distances, start=1)
+    )
+    session = replace(sessions[0], shots=shots)
+    # The first third, the change that depends on it, and the mishit's distance.
+    found = italics(create_report([session], [session]))
+    assert sorted(found) == ["+20.0", "1.0", "70.0"]
+
+
+def test_comparison_marks_low_counts(sessions: list[Session]) -> None:
+    shot = replace(sessions[0].shots[0], swing=SwingType.FULL, flat_carry_range_m=55.0)
+    few = replace(sessions[0], shots=(shot,) * 9)
+    enough = replace(sessions[1], shots=(shot,) * 10)
+    pdf = create_report([few, enough], compare=True)
+    assert italics(pdf) == ["55.0", "0.0", "0"]
+    assert "fewer than 10 shots" in page_text(pdf)[-1]
 
 
 def test_every_simulated_session_makes_a_report() -> None:
@@ -211,8 +275,7 @@ def test_long_tables_continue_with_their_headings(sessions: list[Session]) -> No
     )
     session = replace(sessions[0], shots=shots)
     pages = page_text(create_report([session], [session]))
-    tops = [page.split("\n", 1)[1] for page in pages]  # after the page number
-    assert any(top.startswith("Club\nSwing\nCut-off") for top in tops)
+    assert any(page.startswith("Club\nNot recorded*") for page in pages)
 
 
 def test_empty_session(sessions: list[Session]) -> None:

@@ -168,10 +168,10 @@ def describe(values: Iterable[float | None]) -> Distribution:
     )
 
 
-def medians_by_third(
+def distances_by_third(
     shots: Iterable[Shot], metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE
-) -> tuple[float, float, float] | None:
-    """Median distance in the first, middle and last third of one session's shots.
+) -> tuple[list[float], list[float], list[float]] | None:
+    """Distances in the first, middle and last third of one session's shots.
 
     None if fewer than three shots have a distance.
     """
@@ -181,11 +181,21 @@ def medians_by_third(
     if count < 3:
         return None
     first, second = count // 3, 2 * count // 3
-    return (
-        median(distances[:first]),
-        median(distances[first:second]),
-        median(distances[second:]),
-    )
+    return distances[:first], distances[first:second], distances[second:]
+
+
+def medians_by_third(
+    shots: Iterable[Shot], metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE
+) -> tuple[float, float, float] | None:
+    """Median distance in the first, middle and last third of one session's shots.
+
+    None if fewer than three shots have a distance.
+    """
+    thirds = distances_by_third(shots, metric)
+    if thirds is None:
+        return None
+    first, middle, last = thirds
+    return median(first), median(middle), median(last)
 
 
 def _find_mishits(shots: Sequence[Shot], metric: DistanceMetric) -> Mishits:

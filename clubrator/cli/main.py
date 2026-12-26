@@ -9,8 +9,8 @@ from pathlib import Path
 
 from clubrator.core.models import DistanceMetric, Session
 from clubrator.core.summary import ClubSummary, summarise_by_club
-from clubrator.importers.inrange import InrangeFormatError, read_sessions
-from clubrator.importers.notes import NotesFormatError
+from clubrator.importers.inrange import InrangeFormatError, find_exports, read_session
+from clubrator.importers.notes import NotesFormatError, copy_notes, find_notes
 from clubrator.storage.database import (
     DatabaseError,
     create_database,
@@ -20,6 +20,8 @@ from clubrator.storage.database import (
 
 DEFAULT_DATABASE = Path("clubrator.db")
 NO_SESSIONS = "No sessions stored yet. Add some with: clubrator import PATH"
+_LONGEST_LABEL = 200
+NOTES_KEPT = "   (no notes file, so the stored notes are kept)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +48,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _import(args: argparse.Namespace) -> int:
     imported: dict[tuple[date, int], Session] = {}
-    for session in read_sessions(args.path):
+    without_notes = set()
+    for file in find_exports(args.path):
+        session = read_session(file)
         key = (session.date, session.sequence)
         if key in imported:
             raise InrangeFormatError(
@@ -54,10 +58,17 @@ def _import(args: argparse.Namespace) -> int:
                 "Number them, such as 'shot_data 20261221-2.csv'"
             )
         imported[key] = session
+        if find_notes(file) is None:
+            without_notes.add(key)
 
     if not _database_is_ready(args.database):
         return 1
     stored = {(s.date, s.sequence): s for s in load_sessions(args.database)}
+    # A missing notes file is more likely misplaced than meant to remove the notes.
+    notes_kept = {k for k in without_notes if k in stored and _has_notes(stored[k])}
+    for key in notes_kept:
+        imported[key] = copy_notes(stored[key], imported[key])
+    imported = dict(sorted(imported.items()))
     changed = {key: s for key, s in imported.items() if stored.get(key) != s}
     replacing = [key for key in changed if key in stored]
     kept = set(replacing)
@@ -67,10 +78,14 @@ def _import(args: argparse.Namespace) -> int:
             print(
                 f"  {_name(stored[key])}\n"
                 f"    stored: {_contents(stored[key])}\n"
-                f"    new:    {_contents(changed[key])}",
+                f"    new:    {_contents(changed[key])}"
+                f"{NOTES_KEPT if key in notes_kept else ''}",
                 file=sys.stderr,
             )
-        if _confirm("Replace the stored copies, including their notes?"):
+        question = "Replace the stored copies, including their notes?"
+        if notes_kept.issuperset(replacing):
+            question = "Replace the stored copies, but keep their notes?"
+        if _confirm(question):
             kept.clear()
     save_sessions(args.database, [s for key, s in changed.items() if key not in kept])
 
@@ -84,7 +99,8 @@ def _import(args: argparse.Namespace) -> int:
             result = "Replaced"
         else:
             result = "Added"
-        print(f"{result + ':':<10} {_name(session)}   {_contents(session)}")
+        remark = NOTES_KEPT if key in notes_kept and key not in kept else ""
+        print(f"{result + ':':<10} {_name(session)}   {_contents(session)}{remark}")
     return 0
 
 
@@ -150,15 +166,24 @@ def _report(args: argparse.Namespace) -> int:
         )
         return 1
 
-    name = f"report {_file_key(sessions[-1])}.pdf"
+    compared = None
     if compare:
-        name = f"comparison {_file_key(sessions[0])} to {_file_key(sessions[-1])}.pdf"
-    output: Path = args.output or Path(name)
+        label, compared = _comparison_labels(choices, sessions)
+        name = f"comparison {label}"
+    elif one_chosen:
+        name = f"report {_file_date(sessions[0].date, sessions[0].sequence)}"
+    elif args.all_sessions:
+        name = f"report all sessions {_today():%Y%m%d}"
+    else:
+        name = f"report summary {_today():%Y%m%d}"
+    output: Path = args.output or Path(f"{name}.pdf")
     if output.exists() and not _confirm(f"{output} already exists. Replace it?"):
         print("clubrator: error: report not written", file=sys.stderr)
         return 1
     output.write_bytes(
-        create_report(sessions, detailed, args.metric, args.scatter_plot, compare)
+        create_report(
+            sessions, detailed, args.metric, args.scatter_plot, compare, compared
+        )
     )
     print(f"Report written to {output.absolute()}")
     return 0
@@ -189,15 +214,58 @@ def _contents(session: Session) -> str:
     return f"Shots: {len(session.shots)}   With swing type: {swings}"
 
 
+def _has_notes(session: Session) -> bool:
+    return bool(session.notes) or any(shot.swing for shot in session.shots)
+
+
 def _name(session: Session) -> str:
     suffix = f" ({session.sequence})" if session.sequence != 1 else ""
     return f"{session.date}{suffix}"
 
 
-def _file_key(session: Session) -> str:
+def _file_date(day: date, sequence: float) -> str:
     """Such as 20261221, or 20261221-2 for a second session that day."""
-    suffix = f"-{session.sequence}" if session.sequence != 1 else ""
-    return f"{session.date:%Y%m%d}{suffix}"
+    return f"{day:%Y%m%d}" + (f"-{sequence}" if sequence != 1 else "")
+
+
+def _title_date(day: date, sequence: float) -> str:
+    """Such as 21 December 2026, or 21 December 2026 (2)."""
+    return f"{day.day} {day:%B %Y}" + (f" ({sequence})" if sequence != 1 else "")
+
+
+def _comparison_labels(
+    choices: Sequence[_Choice], sessions: Sequence[Session]
+) -> tuple[str, str]:
+    """What is compared, for the filename and the title of a report.
+
+    These give the dates, ranges and lists chosen, such as "20261201 to 20261214,
+    20261221". Filenames are limited to 255 characters, so both give only the ends of a
+    long list.
+    """
+    ordered = sorted(choices, key=lambda choice: (choice.first, choice.last))
+
+    def label(name: Callable[[date, float], str]) -> str:
+        return ", ".join(
+            dict.fromkeys(
+                name(*c.first)
+                if c.first == c.last
+                else f"{name(c.first[0], 1)} to {name(c.last[0], 1)}"
+                for c in ordered
+            )
+        )
+
+    if len(label(_file_date)) <= _LONGEST_LABEL:
+        return label(_file_date), label(_title_date)
+    first, last = ((s.date, s.sequence) for s in (sessions[0], sessions[-1]))
+    count = f"{len(sessions)} sessions from"
+    return (
+        f"{count} {_file_date(*first)} to {_file_date(*last)}",
+        f"{count} {_title_date(*first)} to {_title_date(*last)}",
+    )
+
+
+def _today() -> date:
+    return date.today()
 
 
 def _remarks(summaries: Sequence[ClubSummary], min_distance: float | None) -> list[str]:
@@ -289,9 +357,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         metavar="FILE",
-        help="where to write the PDF (default: named after the sessions "
-        "given, or the latest, "
-        "in the current folder)",
+        help="where to write the PDF (default: in the current folder, named after "
+        "the sessions given, or today's date if none are)",
     )
     report.set_defaults(run=_report)
     return parser

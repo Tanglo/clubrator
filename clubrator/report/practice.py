@@ -1,16 +1,19 @@
-"""The practice report: sessions combined, then compared, then in detail."""
+"""The practice report: sessions combined, then compared, then in detail.
+
+The combined sessions and each detailed session have a chapter for each club.
+"""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import partial
 from io import BytesIO
 from itertools import batched, groupby
 from xml.sax.saxutils import escape
 
+from reportlab.graphics.shapes import Drawing
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import (
-    CondPageBreak,
     Flowable,
     KeepTogether,
     PageBreak,
@@ -27,11 +30,12 @@ from clubrator.core.analysis import (
     analyse_by_club,
     compare_sessions,
     describe,
+    distances_by_third,
     medians_by_third,
 )
 from clubrator.core.models import DistanceMetric, Session, Shot
 from clubrator.core.summary import SWING_ORDER
-from clubrator.report.boxplot import Box, box_plot, scale_for
+from clubrator.report.boxplot import Box, Scale, box_plot, scale_for
 from clubrator.report.scatter import Measurement, legend, scatter
 from clubrator.report.style import GRID, INK, MUTED
 
@@ -40,7 +44,8 @@ _WIDTH = A4[0] - 2 * _MARGIN
 _LABELS_WIDTH = 150.0
 _ROW_HEIGHT = 15.0
 _PLOT_HEIGHT = 138.0
-_LOW_COUNT = 10  # medians and spreads of fewer shots are marked as unreliable
+_LOW_COUNT = 10  # figures from fewer shots are marked as unreliable
+_NOTHING = "--"  # shown where there is no figure
 _BOXES_PER_PLOT = 25  # a taller plot might not fit on a page
 
 _BODY = ParagraphStyle(
@@ -74,22 +79,82 @@ _TABLE_STYLE = TableStyle(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _Figure:
+    """A table cell, in italics if it is worked out from too few shots."""
+
+    text: str
+    shots: int
+
+    @property
+    def is_low(self) -> bool:
+        return self.shots < _LOW_COUNT and self.text != _NOTHING
+
+
+type _Row = list[str | _Figure]
+
+
+@dataclass(frozen=True, slots=True)
+class _TableBlock:
+    """A titled table, kept on one page with any plots of the same figures."""
+
+    title: str
+    label: str
+    headings: Sequence[str]
+    rows: list[_Row]
+    plots: Sequence[Drawing] = ()
+    style: ParagraphStyle = _TABLE_TITLE
+
+    @property
+    def has_low_counts(self) -> bool:
+        return _has_low_counts(self.rows)
+
+    def flowables(self) -> list[Flowable]:
+        return [
+            Paragraph(escape(self.title), self.style),
+            _grid(self.label, self.headings, self.rows),
+            *self.plots,
+        ]
+
+
+class _Document(SimpleDocTemplate):
+    """Ends each page with its number, and the section or club chapter it is part of.
+
+    Without this, nothing on the second page of a chapter would name the club.
+    """
+
+    _section = ""
+
+    def afterFlowable(self, flowable: Flowable) -> None:
+        if isinstance(flowable, Paragraph) and flowable.style is _SECTION:
+            self._section = flowable.getPlainText()
+
+    def afterPage(self) -> None:
+        self.canv.setFont("Helvetica", 8)
+        self.canv.setFillColor(MUTED)
+        self.canv.drawString(_MARGIN, 25, self._section)
+        self.canv.drawRightString(A4[0] - _MARGIN, 25, f"Page {self.page}")
+
+
 def create_report(
     sessions: Sequence[Session],
     detailed: Sequence[Session] = (),
     metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE,
     scatter_plots: bool = False,
     compare: bool = False,
+    compared: str | None = None,
 ) -> bytes:
     """Build a PDF about the sessions combined, then each of the detailed ones.
 
     With compare, a comparison of the sessions comes before the detailed ones. A lone
     session is not combined if it is also detailed, because the tables would be the
-    same. Scatter plots are only for the detailed sessions.
+    same. Scatter plots are only for the detailed sessions. The title of a comparison
+    says what is compared, which is worked out from the sessions if it is not given.
     """
     if compare:
         first, last = _session_name(sessions[0]), _session_name(sessions[-1])
-        title = f"Session comparison, {first} to {last}"
+        compared = compared or f"{len(sessions)} sessions from {first} to {last}"
+        title = f"Session comparison, {compared}"
     else:
         title = f"Practice report, {_session_name((detailed or sessions)[-1])}"
     story: list[Flowable] = [
@@ -99,11 +164,15 @@ def create_report(
     parts: list[list[Flowable]] = []
     combined = len(sessions) > 1 or not detailed
     if combined:
-        parts.append(_combined_sessions(sessions, metric, chosen=compare))
+        parts.append(
+            _combined_sessions(
+                sessions, metric, chosen=compare, explain_change=bool(detailed)
+            )
+        )
     if compare:
         parts.append(_session_comparison(sessions, metric))
     parts += [
-        _one_session(session, metric, scatter_plots, overview=not combined)
+        _one_session(session, metric, scatter_plots, first=not combined)
         for session in detailed
     ]
     for index, part in enumerate(parts):
@@ -112,7 +181,7 @@ def create_report(
         story += part
 
     output = BytesIO()
-    SimpleDocTemplate(
+    _Document(
         output,
         pagesize=A4,
         leftMargin=_MARGIN - 6,  # ReportLab pads its frame by 6 points
@@ -121,12 +190,15 @@ def create_report(
         bottomMargin=_MARGIN,
         title=title,
         creator="Clubrator",
-    ).build(story, onFirstPage=_page_number, onLaterPages=_page_number)
+    ).build(story)
     return output.getvalue()
 
 
 def _combined_sessions(
-    sessions: Sequence[Session], metric: DistanceMetric, chosen: bool
+    sessions: Sequence[Session],
+    metric: DistanceMetric,
+    chosen: bool,
+    explain_change: bool,
 ) -> list[Flowable]:
     """Every shot pooled. Chosen sessions are named, as others may lie between them."""
     shots = [shot for session in sessions for shot in session.shots]
@@ -136,16 +208,22 @@ def _combined_sessions(
     else:
         name = "All sessions"
         source = f"{min(s.date for s in sessions)} to {max(s.date for s in sessions)}"
+    heading = Paragraph(f"{name}: {len(sessions)}, with {len(shots)} shots", _SECTION)
     analyses = analyse_by_club(shots, metric)
+    if not analyses:
+        return [heading, _text("No shots.")]
     return [
-        Paragraph(f"{name}: {len(sessions)}, with {len(shots)} shots", _SECTION),
+        heading,
         _text(
             f"Every shot from {source}, pooled by club and swing. Mishits "
             "are worked out from the pooled shots, so counts can differ from those "
             "for a single session."
         ),
         *_overview(analyses, metric),
-        *_tables(analyses, metric, one_session=False),
+        *_swing_warning(analyses),
+        *_explanations(metric, explain_change),
+        PageBreak(),
+        *_club_chapters(analyses, metric, name.lower()),
     ]
 
 
@@ -166,73 +244,80 @@ def _session_comparison(
     if alone:
         names = ", ".join(f"{c.club} {c.swing or 'not recorded'}" for c in alone)
         story.append(_text(f"Used in only one session, so not compared: {names}."))
-    compared = [c for c in comparisons if len(c.sessions) > 1]
-    for club, group in groupby(compared, key=lambda c: c.club):
+    blocks = [
+        (c.club, _compared_swing(c, metric)) for c in comparisons if len(c.sessions) > 1
+    ]
+    story += _low_count_note([block for _, block in blocks])
+    for club, group in groupby(blocks, key=lambda pair: pair[0]):
         before: list[Flowable] = [Paragraph(escape(club), _CLUB_TITLE)]
-        for comparison in group:
-            story.append(KeepTogether([*before, *_compared_swing(comparison, metric)]))
+        for _, block in group:
+            story.append(KeepTogether([*before, *block.flowables()]))
             before = []
     return story
 
 
 def _compared_swing(
     comparison: SessionComparison, metric: DistanceMetric
-) -> list[Flowable]:
+) -> _TableBlock:
     measurement = _distances(metric)[0]
-    rows, boxes = [], []
+    rows: list[_Row] = []
+    boxes = []
     for session, analysis in comparison.sessions:
         d = _distribution(analysis, measurement)
         name = _short_session_name(session)
         boxes.append(Box(comparison.swing, d, name))
-        rows.append(
-            [
-                name,
-                str(d.count),
-                _one_decimal(d.median),
-                _one_decimal(d.spread),
-                str(len(analysis.mishits.shots)),
-            ]
-        )
+        figures = [
+            _one_decimal(d.median),
+            _one_decimal(d.spread),
+            str(len(analysis.mishits.shots)),
+        ]
+        rows.append([name, str(d.count), *_figures(figures, d.count)])
     title = f"Swing: {comparison.swing or 'not recorded'}"
     missing = sum(box.distribution.missing for box in boxes)
     if missing:
         title += f", no value for {missing}"
-    block: list[Flowable] = [
-        Paragraph(title, _MEASUREMENT_TITLE),
-        _grid(["Session"], ["Shots", "Median", "Spread", "Mishits"], rows),
-    ]
     scale = scale_for(box.distribution for box in boxes)
-    if scale is not None:
-        block += [
+    return _TableBlock(
+        title,
+        "Session",
+        ["Shots", "Median", "Spread", "Mishits"],
+        rows,
+        plots=[
             box_plot(some, scale, "Distance (m)", _WIDTH)
             for some in batched(boxes, _BOXES_PER_PLOT)
         ]
-    return block
+        if scale is not None
+        else [],
+        style=_MEASUREMENT_TITLE,
+    )
 
 
 def _one_session(
-    session: Session, metric: DistanceMetric, scatter_plots: bool, overview: bool
+    session: Session, metric: DistanceMetric, scatter_plots: bool, first: bool
 ) -> list[Flowable]:
-    heading = f"This session, {_session_name(session)}: {len(session.shots)} shots"
+    """The overview and explanations are only needed if this comes first."""
+    name = _session_name(session)
+    heading = f"This session, {name}: {len(session.shots)} shots"
     story: list[Flowable] = [Paragraph(heading, _SECTION)]
     if session.notes:
         story.append(_text(f"Notes: {session.notes}"))
     analyses = analyse_by_club(session.shots, metric)
-    if overview:
+    if not analyses:
+        return [*story, _text("No shots.")]
+    if first:
         story += _overview(analyses, metric)
-    story += _tables(analyses, metric, one_session=True)
-    if scatter_plots:
-        for club, group in groupby(analyses, key=lambda a: a.summary.club):
-            story += _scatter_page(club, list(group), metric)
-    return story
+    story += _swing_warning(analyses)
+    if first:
+        story += [*_explanations(metric, explain_change=True), PageBreak()]
+    return story + _club_chapters(
+        analyses, metric, name, one_session=True, scatter_plots=scatter_plots
+    )
 
 
 def _overview(
     analyses: Sequence[ClubAnalysis], metric: DistanceMetric
 ) -> list[Flowable]:
     """A table of median and spread, with a row for each club and columns of swings."""
-    if not analyses:
-        return []
     measurement = _distances(metric)[0]
     found = {
         (a.summary.club, a.summary.swing): _distribution(a, measurement)
@@ -242,33 +327,27 @@ def _overview(
     used = {swing for _, swing in found}
     swings = [swing for swing in SWING_ORDER if swing in used]
 
-    rows: list[list[str]] = []
-    italics = []
-    for row, club in enumerate(clubs, start=1):  # the headings are row 0
-        cells = [club]
-        for column, swing in enumerate(swings, start=1):
+    rows: list[_Row] = []
+    for club in clubs:
+        row: _Row = [club]
+        for swing in swings:
             d = found.get((club, swing))
             if d is None or d.median is None or d.spread is None:
-                cells.append("--")
-                continue
-            cells.append(f"{d.median:.1f} ({d.spread:.1f})")
-            if d.count < _LOW_COUNT:
-                cell = (column, row)
-                italics.append(("FONTNAME", cell, cell, "Helvetica-Oblique"))
-        rows.append(cells)
+                row.append(_NOTHING)
+            else:
+                row.append(_Figure(f"{d.median:.1f} ({d.spread:.1f})", d.count))
+        rows.append(row)
 
     headings = [swing.capitalize() if swing else "Not recorded*" for swing in swings]
-    table = _grid(["Club"], headings, rows)
-    table.setStyle(TableStyle(italics))
     story: list[Flowable] = [
         Paragraph(f"{_distance_name(metric)} by club and swing", _TABLE_TITLE),
         _text(
             f"Median {metric_name(metric).lower()}, in metres, with the spread in "
             "brackets. Spread is the width of the middle half of the shots."
         ),
-        table,
+        _grid("Club", headings, rows),
     ]
-    if italics:
+    if _has_low_counts(rows):
         note = (
             f"<i>Italics</i>: fewer than {_LOW_COUNT} shots, so the median and spread "
             "are unreliable."
@@ -306,84 +385,74 @@ def _short_session_name(session: Session) -> str:
     return name if session.sequence == 1 else f"{name} ({session.sequence})"
 
 
-def _tables(
+def _swing_warning(analyses: Sequence[ClubAnalysis]) -> list[Flowable]:
+    if all(a.summary.swing is not None for a in analyses):
+        return []
+    return [
+        _text(
+            'Shots with swing "not recorded" may mix quarter, half and full '
+            "swings. If so, their spread, mishits and change through the session "
+            "say little."
+        )
+    ]
+
+
+def _explanations(metric: DistanceMetric, explain_change: bool) -> list[Flowable]:
+    """What the club chapters show, given once so that no chapter repeats it."""
+    explanations = [
+        (
+            "Distance and consistency",
+            "Half of the shots are between the lower and upper 25% marks. Spread is "
+            "the gap between them. As a share of the median, it can be compared across "
+            "swings. In the box plots, the box is that middle half, the dark line is "
+            "the median, and the whiskers reach the furthest shots within 1.5 times "
+            "the spread. Circles are shots beyond that. On the left of a "
+            f"{_distance_name(metric).lower()} plot, they are the mishits. The scales "
+            "are the same for every club.",
+        ),
+        (
+            "Mishits",
+            "A mishit is an unusually short shot for its club and swing: more than 1.5 "
+            "times the spread below the lower 25% mark. When the spread is wide, few "
+            "or no shots can count as mishits, however poor.",
+        ),
+    ]
+    if explain_change:
+        explanations.append(
+            (
+                "Change through the session",
+                "Median distance in the first, middle and last third of the shots with "
+                "each club and swing. This shows that distance changed, but not why.",
+            )
+        )
+    explanations.append(
+        (
+            "Curve",
+            "Share of shots curving each way, and the average size of the curve "
+            "ignoring direction. Inrange does not state the unit.",
+        )
+    )
+    return [
+        Paragraph("Reading the club pages", _TABLE_TITLE),
+        *(
+            Paragraph(f"<b>{title}:</b> {escape(text)}", _BODY)
+            for title, text in explanations
+        ),
+    ]
+
+
+def _club_chapters(
     analyses: Sequence[ClubAnalysis],
     metric: DistanceMetric,
-    one_session: bool,
+    source: str,
+    one_session: bool = False,
+    scatter_plots: bool = False,
 ) -> list[Flowable]:
-    if not analyses:
-        return [_text("No shots.")]
-    story: list[Flowable] = []
-    if any(a.summary.swing is None for a in analyses):
-        story.append(
-            _text(
-                'Shots with swing "not recorded" may mix quarter, half and full '
-                "swings. If so, their spread, mishits and change through the session "
-                "say little."
-            )
-        )
+    """Everything about each club in turn, with each club starting a page.
 
-    story += _consistency(analyses, metric)
-    story += _table(
-        "Mishits",
-        "A mishit is an unusually short shot for its club and swing: more than 1.5 "
-        "times the spread below the lower 25% mark. When the spread is wide, few or "
-        "no shots can count as mishits, however poor.",
-        ["Cut-off", "Mishits", "Share", "Mishit median", "Other median"],
-        [
-            _row(
-                a,
-                _cutoff(a.mishits.cutoff),
-                str(len(a.mishits.shots)),
-                _share(len(a.mishits.shots), a.summary.shots),
-                _one_decimal(a.mishits.median),
-                _one_decimal(a.mishits.median_of_others),
-            )
-            for a in analyses
-        ],
-    )
-
-    if one_session:
-        rows = []
-        for a in analyses:
-            thirds = medians_by_third(a.shots, metric)
-            if thirds is None:
-                rows.append(_row(a, "--", "--", "--", "--"))
-            else:
-                change = f"{thirds[2] - thirds[0]:+.1f}"
-                rows.append(_row(a, *(_one_decimal(third) for third in thirds), change))
-        story += _table(
-            "Change through the session",
-            "Median distance in the first, middle and last third of the shots with "
-            "each club and swing. This shows that distance changed, but not why.",
-            ["First third", "Middle third", "Last third", "Change"],
-            rows,
-        )
-
-    curved = [(a, a.curve.left + a.curve.straight + a.curve.right) for a in analyses]
-    story += _table(
-        "Curve",
-        "Share of shots curving each way, and the average size of the curve ignoring "
-        "direction. Inrange does not state the unit.",
-        ["Left", "Straight", "Right", "Average size"],
-        [
-            _row(
-                a,
-                _share(a.curve.left, count),
-                _share(a.curve.straight, count),
-                _share(a.curve.right, count),
-                _one_decimal(a.curve.mean_size),
-            )
-            for a, count in curved
-        ],
-    )
-    return story
-
-
-def _consistency(
-    analyses: Sequence[ClubAnalysis], metric: DistanceMetric
-) -> list[Flowable]:
-    """For each club, a table and box plots of each distance and the launch angle."""
+    The source says which shots these are, because the same club can have a chapter for
+    the combined sessions and for each session.
+    """
     measurements = [(m, "Distance (m)") for m in _distances(metric)]
     measurements.append((_LAUNCH_ANGLE, "Angle (degrees)"))
     scales = [
@@ -391,64 +460,127 @@ def _consistency(
         for measurement, _ in measurements
     ]
 
-    before: list[Flowable] = [
-        Paragraph("Distance and consistency", _TABLE_TITLE),
-        _text(
-            "Half of the shots are between the lower and upper 25% marks. Spread is "
-            "the gap between them. As a share of the median, it can be compared across "
-            "swings. In the box plots, the box is that middle half, the dark line is "
-            "the median, and the whiskers reach the furthest shots within 1.5 times "
-            "the spread. Circles are shots beyond that. On the left of a "
-            f"{_distance_name(metric).lower()} plot, they are the mishits. The scales "
-            "are the same for every club."
-        ),
-    ]
     story: list[Flowable] = []
     for club, group in groupby(analyses, key=lambda a: a.summary.club):
-        before.append(Paragraph(escape(club), _CLUB_TITLE))
         swings = list(group)
-        for (measurement, axis_label), scale in zip(measurements, scales, strict=True):
-            boxes = [
-                Box(a.summary.swing, _distribution(a, measurement)) for a in swings
-            ]
-            title = measurement.title
-            missing = sum(box.distribution.missing for box in boxes)
-            if missing:
-                title += f", no value for {missing}"
-            block = [
-                *before,
-                Paragraph(title, _MEASUREMENT_TITLE),
-                _consistency_table(boxes),
-            ]
-            if scale is not None:
-                block.append(box_plot(boxes, scale, axis_label, _WIDTH))
-            story.append(KeepTogether(block))
+        consistency = [
+            _consistency(swings, measurement, axis_label, scale)
+            for (measurement, axis_label), scale in zip(
+                measurements, scales, strict=True
+            )
+        ]
+        others = [_mishits(swings)]
+        if one_session:
+            others.append(_change(swings, metric))
+        others.append(_curve(swings))
+
+        if story:
+            story.append(PageBreak())
+        before: list[Flowable] = [
+            Paragraph(escape(f"{club}, {source}"), _SECTION),
+            *_low_count_note([*consistency, *others]),
+            Paragraph("Distance and consistency", _TABLE_TITLE),
+        ]
+        for block in (*consistency, *others):
+            story.append(KeepTogether([*before, *block.flowables()]))
             before = []
+        if scatter_plots:
+            story += _scatter_page(club, swings, metric)
     return story
+
+
+def _consistency(
+    analyses: Sequence[ClubAnalysis],
+    measurement: Measurement,
+    axis_label: str,
+    scale: Scale | None,
+) -> _TableBlock:
+    boxes = [Box(a.summary.swing, _distribution(a, measurement)) for a in analyses]
+    title = measurement.title
+    missing = sum(box.distribution.missing for box in boxes)
+    if missing:
+        title += f", no value for {missing}"
+    rows: list[_Row] = []
+    for box in boxes:
+        d = box.distribution
+        figures = [
+            _one_decimal(d.lower_quartile),
+            _one_decimal(d.median),
+            _one_decimal(d.upper_quartile),
+            _one_decimal(d.spread),
+            _percent(d.relative_spread),
+        ]
+        rows.append(
+            [box.swing or "not recorded", str(d.count), *_figures(figures, d.count)]
+        )
+    return _TableBlock(
+        title,
+        "Swing",
+        ["Shots", "Lower 25%", "Median", "Upper 25%", "Spread", "Spread %"],
+        rows,
+        plots=[box_plot(boxes, scale, axis_label, _WIDTH)] if scale else [],
+        style=_MEASUREMENT_TITLE,
+    )
+
+
+def _mishits(analyses: Sequence[ClubAnalysis]) -> _TableBlock:
+    rows: list[_Row] = []
+    for a in analyses:
+        shots, mishits = a.summary.shots, len(a.mishits.shots)
+        rows.append(
+            [
+                _swing_name(a),
+                _Figure(_cutoff(a.mishits.cutoff), shots),
+                _Figure(str(mishits), shots),
+                _Figure(_share(mishits, shots), shots),
+                _Figure(_one_decimal(a.mishits.median), mishits),
+                _Figure(_one_decimal(a.mishits.median_of_others), shots - mishits),
+            ]
+        )
+    headings = ["Cut-off", "Mishits", "Share", "Mishit median", "Other median"]
+    return _TableBlock("Mishits", "Swing", headings, rows)
+
+
+def _change(analyses: Sequence[ClubAnalysis], metric: DistanceMetric) -> _TableBlock:
+    rows: list[_Row] = []
+    for a in analyses:
+        thirds = distances_by_third(a.shots, metric)
+        medians = medians_by_third(a.shots, metric)
+        if thirds is None or medians is None:
+            rows.append([_swing_name(a), *[_NOTHING] * 4])
+            continue
+        counts = [len(third) for third in thirds]
+        rows.append(
+            [
+                _swing_name(a),
+                *(
+                    _Figure(_one_decimal(value), count)
+                    for value, count in zip(medians, counts, strict=True)
+                ),
+                _Figure(f"{medians[2] - medians[0]:+.1f}", min(counts[0], counts[2])),
+            ]
+        )
+    headings = ["First third", "Middle third", "Last third", "Change"]
+    return _TableBlock("Change through the session", "Swing", headings, rows)
+
+
+def _curve(analyses: Sequence[ClubAnalysis]) -> _TableBlock:
+    rows: list[_Row] = []
+    for a in analyses:
+        count = a.curve.left + a.curve.straight + a.curve.right
+        figures = [
+            _share(a.curve.left, count),
+            _share(a.curve.straight, count),
+            _share(a.curve.right, count),
+            _one_decimal(a.curve.mean_size),
+        ]
+        rows.append([_swing_name(a), *_figures(figures, count)])
+    headings = ["Left", "Straight", "Right", "Average size"]
+    return _TableBlock("Curve", "Swing", headings, rows)
 
 
 def _distribution(analysis: ClubAnalysis, measurement: Measurement) -> Distribution:
     return describe(measurement.value(shot) for shot in analysis.shots)
-
-
-def _consistency_table(boxes: Sequence[Box]) -> Table:
-    return _grid(
-        ["Swing"],
-        ["Shots", "Lower 25%", "Median", "Upper 25%", "Spread", "Spread %"],
-        [
-            [
-                box.swing or "not recorded",
-                str(d.count),
-                _one_decimal(d.lower_quartile),
-                _one_decimal(d.median),
-                _one_decimal(d.upper_quartile),
-                _one_decimal(d.spread),
-                _percent(d.relative_spread),
-            ]
-            for box in boxes
-            for d in [box.distribution]
-        ],
-    )
 
 
 def _distances(metric: DistanceMetric) -> list[Measurement]:
@@ -488,33 +620,41 @@ def _scatter_page(
     ]
 
 
-def _table(
-    title: str,
-    explanation: str,
-    headings: Sequence[str],
-    rows: list[list[str]],
-) -> list[Flowable]:
-    """A titled table whose first two columns are the club and swing."""
-    return [
-        CondPageBreak(110),  # keeps the title with at least the first few rows
-        Paragraph(title, _TABLE_TITLE),
-        _text(explanation),
-        _grid(["Club", "Swing"], headings, rows),
+def _figures(texts: Sequence[str], shots: int) -> list[_Figure]:
+    """Cells that are all worked out from the same number of shots."""
+    return [_Figure(text, shots) for text in texts]
+
+
+def _has_low_counts(rows: Sequence[_Row]) -> bool:
+    return any(isinstance(cell, _Figure) and cell.is_low for r in rows for cell in r)
+
+
+def _low_count_note(blocks: Sequence[_TableBlock]) -> list[Flowable]:
+    """One note for all of the tables, if any figure is in italics."""
+    if not any(block.has_low_counts for block in blocks):
+        return []
+    note = (
+        f"<i>Italics</i>: worked out from fewer than {_LOW_COUNT} shots, so unreliable."
+    )
+    return [Paragraph(note, _BODY)]
+
+
+def _grid(label: str, headings: Sequence[str], rows: Sequence[_Row]) -> Table:
+    """A table with a column of labels, then columns of figures."""
+    italics = [
+        ("FONTNAME", (column, row), (column, row), "Helvetica-Oblique")
+        for row, cells in enumerate(rows, start=1)  # the headings are row 0
+        for column, cell in enumerate(cells)
+        if isinstance(cell, _Figure) and cell.is_low
     ]
-
-
-def _grid(
-    labels: Sequence[str], headings: Sequence[str], rows: list[list[str]]
-) -> Table:
-    """A table with columns of labels on the left, then columns of figures."""
-    label_width = _LABELS_WIDTH / len(labels)
+    text = [[c.text if isinstance(c, _Figure) else c for c in row] for row in rows]
     width = (_WIDTH - _LABELS_WIDTH) / len(headings)
     return Table(
-        [[*labels, *headings], *rows],
-        colWidths=[label_width] * len(labels) + [width] * len(headings),
+        [[label, *headings], *text],
+        colWidths=[_LABELS_WIDTH] + [width] * len(headings),
         rowHeights=_ROW_HEIGHT,
         style=TableStyle(
-            [("ALIGN", (len(labels), 0), (-1, -1), "RIGHT")], parent=_TABLE_STYLE
+            [("ALIGN", (1, 0), (-1, -1), "RIGHT"), *italics], parent=_TABLE_STYLE
         ),
         repeatRows=1,
         spaceAfter=6,
@@ -525,18 +665,12 @@ def _text(text: str) -> Paragraph:
     return Paragraph(escape(text), _BODY)
 
 
-def _page_number(canvas: Canvas, document: SimpleDocTemplate) -> None:
-    canvas.setFont("Helvetica", 8)
-    canvas.setFillColor(MUTED)
-    canvas.drawRightString(A4[0] - _MARGIN, 25, f"Page {document.page}")
-
-
-def _row(analysis: ClubAnalysis, *cells: str) -> list[str]:
-    return [analysis.summary.club, analysis.summary.swing or "not recorded", *cells]
+def _swing_name(analysis: ClubAnalysis) -> str:
+    return analysis.summary.swing or "not recorded"
 
 
 def _one_decimal(value: float | None) -> str:
-    return "--" if value is None else f"{value:.1f}"
+    return _NOTHING if value is None else f"{value:.1f}"
 
 
 def _cutoff(value: float | None) -> str:
@@ -545,7 +679,7 @@ def _cutoff(value: float | None) -> str:
 
 
 def _percent(value: float | None) -> str:
-    return "--" if value is None else f"{value:.0%}"
+    return _NOTHING if value is None else f"{value:.0%}"
 
 
 def _share(count: int, total: int) -> str:

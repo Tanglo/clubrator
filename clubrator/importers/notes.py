@@ -2,10 +2,10 @@
 
 import configparser
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from clubrator.core.models import SwingType
+from clubrator.core.models import Session, SwingType
 
 # Some editors turn a typed hyphen into a longer dash, so accept those too.
 _BLOCK = re.compile(r"(\d+)(?:\s*[-\u2013\u2014]\s*(\d+|end))?")
@@ -21,6 +21,19 @@ class SessionNotes:
 
     text: str | None = None
     swings: dict[int, SwingType] = field(default_factory=dict)
+
+
+def find_notes(export: Path) -> Path | None:
+    """The notes file beside an export, which has the same name ending in .txt."""
+    path = export.with_suffix(".txt")
+    return path if path.is_file() else None
+
+
+def copy_notes(source: Session, target: Session) -> Session:
+    """Give a session the notes of another, matching swing types by shot number."""
+    swings = {shot.number: shot.swing for shot in source.shots}
+    shots = tuple(replace(s, swing=swings.get(s.number)) for s in target.shots)
+    return replace(target, shots=shots, notes=source.notes)
 
 
 def read_notes(path: Path, last_shot: int) -> SessionNotes:

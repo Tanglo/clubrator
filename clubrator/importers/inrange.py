@@ -11,7 +11,7 @@ from os import PathLike
 from pathlib import Path
 
 from clubrator.core.models import Session, Shot
-from clubrator.importers.notes import SessionNotes, read_notes
+from clubrator.importers.notes import SessionNotes, find_notes, read_notes
 
 logger = logging.getLogger(__name__)
 
@@ -50,9 +50,15 @@ class InrangeFormatError(ValueError):
 
 def read_sessions(path: str | PathLike[str]) -> list[Session]:
     """Read one export, or every export directly inside a folder, oldest first."""
+    sessions = (read_session(file) for file in find_exports(path))
+    return sorted(sessions, key=lambda s: (s.date, s.sequence))
+
+
+def find_exports(path: str | PathLike[str]) -> list[Path]:
+    """The file given, or every export directly inside the folder given."""
     path = Path(path)
     if not path.is_dir():
-        return [read_session(path)]
+        return [path]
 
     files = sorted(
         file
@@ -62,9 +68,7 @@ def read_sessions(path: str | PathLike[str]) -> list[Session]:
     if not files:
         raise InrangeFormatError(f"{path}: no .csv files found")
     _warn_about_unmatched_notes(path, files)
-    return sorted(
-        (read_session(file) for file in files), key=lambda s: (s.date, s.sequence)
-    )
+    return files
 
 
 def read_session(path: str | PathLike[str]) -> Session:
@@ -91,8 +95,8 @@ def read_session(path: str | PathLike[str]) -> Session:
         raise InrangeFormatError(f"{path.name}: not a readable CSV: {error}") from error
 
     notes = SessionNotes()
-    notes_path = path.with_suffix(".txt")
-    if notes_path.is_file():
+    notes_path = find_notes(path)
+    if notes_path is not None:
         last_shot = max((shot.number for shot in shots), default=0)
         notes = read_notes(notes_path, last_shot)
     return Session(
