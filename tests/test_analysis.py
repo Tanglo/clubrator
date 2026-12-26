@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -7,9 +8,11 @@ from clubrator import (
     CurveTendency,
     DistanceMetric,
     Mishits,
+    Session,
     Shot,
     SwingType,
     analyse_by_club,
+    compare_sessions,
     describe,
     medians_by_third,
     read_session,
@@ -102,3 +105,22 @@ def test_nothing_to_measure(distances: list[float | None]) -> None:
 def test_order_matches_the_summary() -> None:
     shots = read_session(FIXTURES / "shot_data 20260112.csv").shots
     assert [a.summary for a in analyse_by_club(shots)] == summarise_by_club(shots)
+
+
+def test_sessions_are_compared_oldest_first() -> None:
+    # The 10 is a mishit only within its own session.
+    old = Session(date(2026, 1, 1), 1, tuple(make_shots(98, 100, 100, 100, 102, 10)))
+    new = Session(date(2026, 1, 2), 1, tuple(make_shots(10, 12, 14)))
+    [comparison] = compare_sessions([new, old])
+    assert (comparison.club, comparison.swing) == (TEMPLATE.club, TEMPLATE.swing)
+    assert [session for session, _ in comparison.sessions] == [old, new]
+    assert [a.summary.median for _, a in comparison.sessions] == [100, 12]
+    assert [len(a.mishits.shots) for _, a in comparison.sessions] == [1, 0]
+
+
+def test_club_missing_from_a_session_is_left_out_of_its_row() -> None:
+    shots = make_shots(100, 110)
+    both = Session(date(2026, 1, 1), 1, (shots[0], replace(shots[1], club="Putter")))
+    one = Session(date(2026, 1, 2), 1, (shots[0],))
+    counts = {c.club: len(c.sessions) for c in compare_sessions([both, one])}
+    assert counts == {TEMPLATE.club: 2, "Putter": 1}

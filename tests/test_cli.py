@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from clubrator import create_database, load_sessions
+from clubrator import DistanceMetric, Session, create_database, load_sessions
 from clubrator.cli.main import main
 
 FIXTURES = str(Path(__file__).parent / "fixtures")
@@ -214,7 +214,7 @@ def test_unusable_database_is_a_clean_error(
 
 
 @pytest.mark.usefixtures("stored")
-def test_report_is_about_the_latest_session(
+def test_report_is_named_after_the_latest_session(
     folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["report"]) == 0
@@ -230,18 +230,108 @@ def test_report_session_and_output_can_be_chosen(folder: Path) -> None:
 
 
 @pytest.mark.usefixtures("stored")
-def test_report_for_unknown_session(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["report", "--session", "20260105-2"]) == 1
-    assert capsys.readouterr().err == (
-        "clubrator: error: session not found. Stored: 2026-01-05, 2026-01-12\n"
-    )
+@pytest.mark.parametrize(
+    ("options", "sessions", "detailed", "compare", "name"),
+    [
+        ("", [5, 12], [], False, "report 20260112"),
+        ("--all-sessions", [5, 12], [5, 12], False, "report 20260112"),
+        ("--session 20260105", [5], [5], False, "report 20260105"),
+        ("--session 20260101..20260105", [5], [5], False, "report 20260105"),
+        (
+            "--session 20260105..20260112",
+            [5, 12],
+            [],
+            True,
+            "comparison 20260105 to 20260112",
+        ),
+        (
+            "--session 20260112 20260105 20260101..20260106",
+            [5, 12],
+            [],
+            True,
+            "comparison 20260105 to 20260112",
+        ),
+        (
+            "--session 20260105 20260112 --full-report",
+            [5, 12],
+            [5, 12],
+            True,
+            "comparison 20260105 to 20260112",
+        ),
+    ],
+)
+def test_report_contents_can_be_chosen(
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: str,
+    sessions: list[int],
+    detailed: list[int],
+    compare: bool,
+    name: str,
+) -> None:
+    calls = []
+
+    def record(
+        everything: list[Session],
+        chosen: list[Session],
+        metric: DistanceMetric,
+        plots: bool,
+        compared: bool,
+    ) -> bytes:
+        days = [[s.date.day for s in some] for some in (everything, chosen)]
+        calls.append((*days, plots, compared))
+        return b""
+
+    monkeypatch.setattr("clubrator.report.create_report", record)
+    assert main(["report", *options.split()]) == 0
+    assert (folder / f"{name}.pdf").exists()
+    if detailed:
+        plots = [*options.split(), "--scatter-plot", "--output", "plots.pdf"]
+        assert main(["report", *plots]) == 0
+    expected = [
+        (sessions, detailed, False, compare),
+        (sessions, detailed, True, compare),
+    ]
+    assert calls == expected[: len(calls)]
 
 
 @pytest.mark.usefixtures("stored")
-@pytest.mark.parametrize("value", ["yesterday", "20261332", "20260105-"])
-def test_report_session_must_be_a_date(value: str) -> None:
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ("--scatter-plot", "--scatter-plot needs"),
+        ("--session 20260105..20260112 --scatter-plot", "--scatter-plot needs"),
+        ("--full-report", "use --all-sessions"),
+        (
+            "--session 20260105 20260105-2",
+            "no session for 20260105-2. Stored: 2026-01-05, 2026-01-12\n",
+        ),
+        ("--session 20260201..20260301", "no session for 20260201..20260301."),
+    ],
+)
+def test_report_that_cannot_be_made(
+    folder: Path, capsys: pytest.CaptureFixture[str], options: str, message: str
+) -> None:
+    assert main(["report", *options.split()]) == 1
+    assert message in capsys.readouterr().err
+    assert not list(folder.glob("*.pdf"))
+
+
+@pytest.mark.usefixtures("stored")
+@pytest.mark.parametrize(
+    "options",
+    [
+        "--session yesterday",
+        "--session 20261332",
+        "--session 20260105-",
+        "--session 20260112..20260105",
+        "--session 20260105..",
+        "--session 20260105 --all-sessions",
+    ],
+)
+def test_unclear_choice_of_sessions(options: str) -> None:
     with pytest.raises(SystemExit) as error:
-        main(["report", "--session", value])
+        main(["report", *options.split()])
     assert error.value.code == 2
 
 

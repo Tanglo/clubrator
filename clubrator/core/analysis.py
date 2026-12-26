@@ -1,11 +1,11 @@
-"""Consistency, mishits, curve and change through a session."""
+"""Consistency, mishits, curve, change through a session, and between sessions."""
 
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from statistics import fmean, median
 
-from clubrator.core.models import DistanceMetric, Shot, SwingType
+from clubrator.core.models import DistanceMetric, Session, Shot, SwingType
 from clubrator.core.summary import ClubSummary, quartiles, summarise_by_club
 
 
@@ -91,6 +91,15 @@ class ClubAnalysis:
     curve: CurveTendency
 
 
+@dataclass(frozen=True, slots=True)
+class SessionComparison:
+    """One club and swing type, analysed separately for each session that used it."""
+
+    club: str
+    swing: SwingType | None
+    sessions: tuple[tuple[Session, ClubAnalysis], ...]
+
+
 def analyse_by_club(
     shots: Iterable[Shot], metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE
 ) -> list[ClubAnalysis]:
@@ -108,6 +117,30 @@ def analyse_by_club(
         )
         for summary in summarise_by_club(shots, metric)
         for group in [groups[summary.club, summary.swing]]
+    ]
+
+
+def compare_sessions(
+    sessions: Iterable[Session],
+    metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE,
+) -> list[SessionComparison]:
+    """Compare each club and swing type between sessions, oldest first.
+
+    The clubs and swings are in the same order as summarise_by_club. Those used in
+    only one session are included. Mishits are found within each session.
+    """
+    ordered = sorted(sessions, key=lambda session: (session.date, session.sequence))
+    found: defaultdict[
+        tuple[str, SwingType | None], list[tuple[Session, ClubAnalysis]]
+    ] = defaultdict(list)
+    for session in ordered:
+        for analysis in analyse_by_club(session.shots, metric):
+            key = analysis.summary.club, analysis.summary.swing
+            found[key].append((session, analysis))
+    shots = [shot for session in ordered for shot in session.shots]
+    return [
+        SessionComparison(s.club, s.swing, tuple(found[s.club, s.swing]))
+        for s in summarise_by_club(shots, metric)
     ]
 
 

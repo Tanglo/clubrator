@@ -64,22 +64,38 @@ different floors of a range be compared.
 
 ### Report
 ```sh
-clubrator report                      # the latest session
-clubrator report --session 20261221   # or 20261221-2 for a second session that day
+clubrator report                      # all sessions combined
+clubrator report --all-sessions       # then a report on every session
+clubrator report --session 20261221   # one session, or 20261221-2 for a second
+                                      # session that day
+clubrator report --session 20261201..20261221          # compare a range of dates
+clubrator report --session 20261207 20261214 20261221  # compare a list
+clubrator report --session 20261201..20261221 --full-report  # with a report on each
+clubrator report --session 20261221 --scatter-plot
 clubrator report --output "my report.pdf"
 ```
 
-This writes a PDF, named after the session, in the current folder. It covers one session
-in detail, then every stored session combined:
+This writes a PDF in the current folder, named after the sessions given or the latest
+one. A range includes both of its dates. Ranges and single sessions can be mixed in one
+list. If only one session matches, the report is the same as for a single session.
+
+A comparison starts with the chosen sessions combined, then has a table and box plots
+of distance for each club and swing, with a row for each session.
+
+Every report starts with a table of the median and spread of distance, by club and
+swing. Figures from fewer than 10 shots are in italics, because they are unreliable.
+
+For combined sessions and for each session, the report then covers:
 
 - **Distance and consistency:** for each club, the median, quartiles and spread of flat
   carry, flat total and launch angle, each with box plots.
 - **Mishits:** shots more than 1.5 times the interquartile range below the lower
   quartile for the same club and swing.
 - **Change through the session:** median of the first, middle and last third of shots.
+  Only in the reports on each session.
 - **Curve:** share of shots curving left, straight and right.
 - **Scatter plots:** flat carry, flat total, apex, launch angle and curve by shot number,
-  with a page for each club.
+  with a page for each club. Only in the reports on each session, with `--scatter-plot`.
 
 `--metric` changes the distance used throughout, in place of flat carry. Flat total,
 apex and launch angle are always for the range ball.
@@ -95,9 +111,9 @@ for row in summarise_by_club(shots, metric=DistanceMetric.FLAT_CARRY_RANGE):
     print(row.club, row.swing, row.shots, row.median)
 ```
 
-`analyse_by_club`, `describe` and `medians_by_third` give the numbers behind the report,
-and `create_report`, from `clubrator.report`, returns the PDF as bytes. `read_sessions`
-reads exports directly. `create_database` and `save_sessions` write a database.
+`analyse_by_club`, `compare_sessions`, `describe` and `medians_by_third` give the numbers
+behind the report, and `create_report`, from `clubrator.report`, returns the PDF as
+bytes. `read_sessions` reads exports directly. `create_database` and `save_sessions` write a database.
 
 ## Known limits
 - A wide spread hides mishits: the cut-off falls so low that no shot can be below it.

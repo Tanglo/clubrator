@@ -1,4 +1,4 @@
-"""Horizontal box plots, with a row for each swing type."""
+"""Horizontal box plots, with a row for each swing type or session."""
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -21,8 +21,11 @@ _BOX_HEIGHT = 11
 
 @dataclass(frozen=True, slots=True)
 class Box:
+    """One row, coloured by swing, and labelled with it unless a label is given."""
+
     swing: SwingType | None
     distribution: Distribution
+    label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +74,7 @@ def box_plot(
 
     for index, box in enumerate(boxes):
         y = _AXIS_HEIGHT + rows_height - (index + 0.5) * _ROW_HEIGHT
-        label = box.swing or "not recorded"
+        label = box.label or box.swing or "not recorded"
         drawing.add(String(0, y - 3, label, fontSize=8, fillColor=INK))
         _draw_box(drawing, axis, y, box)
     return drawing

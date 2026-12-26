@@ -3,6 +3,7 @@ import math
 import re
 import sys
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
@@ -19,6 +20,18 @@ from clubrator.storage.database import (
 
 DEFAULT_DATABASE = Path("clubrator.db")
 NO_SESSIONS = "No sessions stored yet. Add some with: clubrator import PATH"
+
+
+@dataclass(frozen=True, slots=True)
+class _Choice:
+    """The sessions from one date and sequence to another, as typed by the user."""
+
+    text: str
+    first: tuple[date, float]
+    last: tuple[date, float]
+
+    def includes(self, session: Session) -> bool:
+        return self.first <= (session.date, session.sequence) <= self.last
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -100,6 +113,13 @@ def _report(args: argparse.Namespace) -> int:
     # ReportLab is slow to load, so the other commands should not wait for it.
     from clubrator.report import create_report
 
+    if args.full_report and not (args.session or args.all_sessions):
+        print(
+            "clubrator: error: --full-report needs --session. "
+            "For every session, use --all-sessions",
+            file=sys.stderr,
+        )
+        return 1
     if not _database_is_ready(args.database):
         return 1
     sessions = load_sessions(args.database)
@@ -107,24 +127,39 @@ def _report(args: argparse.Namespace) -> int:
         print(f"clubrator: error: {NO_SESSIONS}", file=sys.stderr)
         return 1
 
-    session = sessions[-1]
-    if args.session is not None:
-        found = [s for s in sessions if (s.date, s.sequence) == args.session]
-        if not found:
+    choices: list[_Choice] = args.session or []
+    for choice in choices:
+        if not any(choice.includes(s) for s in sessions):
             stored = ", ".join(_name(s) for s in sessions)
             print(
-                f"clubrator: error: session not found. Stored: {stored}",
+                f"clubrator: error: no session for {choice.text}. Stored: {stored}",
                 file=sys.stderr,
             )
             return 1
-        session = found[0]
+    if choices:
+        sessions = [s for s in sessions if any(c.includes(s) for c in choices)]
 
-    suffix = f"-{session.sequence}" if session.sequence != 1 else ""
-    output: Path = args.output or Path(f"report {session.date:%Y%m%d}{suffix}.pdf")
+    compare = bool(choices) and len(sessions) > 1
+    one_chosen = bool(choices) and len(sessions) == 1
+    detailed = sessions if args.all_sessions or args.full_report or one_chosen else []
+    if args.scatter_plot and not detailed:
+        print(
+            "clubrator: error: --scatter-plot needs a single --session, "
+            "--full-report or --all-sessions",
+            file=sys.stderr,
+        )
+        return 1
+
+    name = f"report {_file_key(sessions[-1])}.pdf"
+    if compare:
+        name = f"comparison {_file_key(sessions[0])} to {_file_key(sessions[-1])}.pdf"
+    output: Path = args.output or Path(name)
     if output.exists() and not _confirm(f"{output} already exists. Replace it?"):
         print("clubrator: error: report not written", file=sys.stderr)
         return 1
-    output.write_bytes(create_report(sessions, session, args.metric))
+    output.write_bytes(
+        create_report(sessions, detailed, args.metric, args.scatter_plot, compare)
+    )
     print(f"Report written to {output.absolute()}")
     return 0
 
@@ -157,6 +192,12 @@ def _contents(session: Session) -> str:
 def _name(session: Session) -> str:
     suffix = f" ({session.sequence})" if session.sequence != 1 else ""
     return f"{session.date}{suffix}"
+
+
+def _file_key(session: Session) -> str:
+    """Such as 20261221, or 20261221-2 for a second session that day."""
+    suffix = f"-{session.sequence}" if session.sequence != 1 else ""
+    return f"{session.date:%Y%m%d}{suffix}"
 
 
 def _remarks(summaries: Sequence[ClubSummary], min_distance: float | None) -> list[str]:
@@ -216,31 +257,67 @@ def _build_parser() -> argparse.ArgumentParser:
     report = commands.add_parser(
         "report",
         parents=[database, metric],
-        help="write a PDF about one session and all sessions combined",
+        help="write a PDF about all sessions combined, or chosen ones",
+    )
+    selection = report.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--session",
+        type=_session_choice,
+        nargs="+",
+        action="extend",
+        metavar="YYYYMMDD",
+        help="report on one session, such as 20261221 or 20261221-2, or compare "
+        "several: a list, or a range of dates such as 20261201..20261221",
+    )
+    selection.add_argument(
+        "--all-sessions",
+        action="store_true",
+        help="add a report on every session, after all of them combined",
     )
     report.add_argument(
-        "--session",
-        type=_session_key,
-        metavar="YYYYMMDD",
-        help="the session to report on, such as 20261221 or 20261221-2 "
-        "(default: the latest)",
+        "--full-report",
+        action="store_true",
+        help="add a report on each session compared (needs --session)",
+    )
+    report.add_argument(
+        "--scatter-plot",
+        action="store_true",
+        help="add scatter plots to each session's report "
+        "(needs a single --session, --full-report or --all-sessions)",
     )
     report.add_argument(
         "--output",
         type=Path,
         metavar="FILE",
-        help="where to write the PDF (default: named after the session, "
+        help="where to write the PDF (default: named after the sessions "
+        "given, or the latest, "
         "in the current folder)",
     )
     report.set_defaults(run=_report)
     return parser
 
 
-def _session_key(value: str) -> tuple[date, int]:
+def _session_choice(value: str) -> _Choice:
+    dates = re.fullmatch(r"(\d{8})\.\.(\d{8})", value)
+    if dates is not None:
+        first, last = _date(dates[1]), _date(dates[2])
+        if first > last:
+            raise argparse.ArgumentTypeError(f"{value} ends before it starts")
+        return _Choice(value, (first, 1), (last, math.inf))
     match = re.fullmatch(r"(\d{8})(?:-(\d{1,2}))?", value)
     if match is None:
-        raise argparse.ArgumentTypeError("must look like 20261221 or 20261221-2")
-    return datetime.strptime(match[1], "%Y%m%d").date(), int(match[2] or 1)
+        raise argparse.ArgumentTypeError(
+            f"{value} must look like 20261221, 20261221-2 or 20261201..20261221"
+        )
+    key = _date(match[1]), int(match[2] or 1)
+    return _Choice(value, key, key)
+
+
+def _date(value: str) -> date:
+    try:
+        return datetime.strptime(value, "%Y%m%d").date()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value} is not a date") from None
 
 
 def _distance(value: str) -> float:

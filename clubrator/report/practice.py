@@ -1,9 +1,9 @@
-"""The practice report: one session in detail, then every session combined."""
+"""The practice report: sessions combined, then compared, then in detail."""
 
 from collections.abc import Sequence
 from functools import partial
 from io import BytesIO
-from itertools import groupby
+from itertools import batched, groupby
 from xml.sax.saxutils import escape
 
 from reportlab.lib.pagesizes import A4
@@ -23,11 +23,14 @@ from reportlab.platypus import (
 from clubrator.core.analysis import (
     ClubAnalysis,
     Distribution,
+    SessionComparison,
     analyse_by_club,
+    compare_sessions,
     describe,
     medians_by_third,
 )
 from clubrator.core.models import DistanceMetric, Session, Shot
+from clubrator.core.summary import SWING_ORDER
 from clubrator.report.boxplot import Box, box_plot, scale_for
 from clubrator.report.scatter import Measurement, legend, scatter
 from clubrator.report.style import GRID, INK, MUTED
@@ -37,6 +40,8 @@ _WIDTH = A4[0] - 2 * _MARGIN
 _LABELS_WIDTH = 150.0
 _ROW_HEIGHT = 15.0
 _PLOT_HEIGHT = 138.0
+_LOW_COUNT = 10  # medians and spreads of fewer shots are marked as unreliable
+_BOXES_PER_PLOT = 25  # a taller plot might not fit on a page
 
 _BODY = ParagraphStyle(
     "Body", fontName="Helvetica", fontSize=9, leading=12, textColor=MUTED, spaceAfter=6
@@ -71,41 +76,40 @@ _TABLE_STYLE = TableStyle(
 
 def create_report(
     sessions: Sequence[Session],
-    session: Session,
+    detailed: Sequence[Session] = (),
     metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE,
+    scatter_plots: bool = False,
+    compare: bool = False,
 ) -> bytes:
-    """Build a PDF about one session, followed by all the sessions combined."""
-    title = f"Practice report, {_session_name(session)}"
+    """Build a PDF about the sessions combined, then each of the detailed ones.
+
+    With compare, a comparison of the sessions comes before the detailed ones. A lone
+    session is not combined if it is also detailed, because the tables would be the
+    same. Scatter plots are only for the detailed sessions.
+    """
+    if compare:
+        first, last = _session_name(sessions[0]), _session_name(sessions[-1])
+        title = f"Session comparison, {first} to {last}"
+    else:
+        title = f"Practice report, {_session_name((detailed or sessions)[-1])}"
     story: list[Flowable] = [
         Paragraph(title, _TITLE),
         _text(f"Distances are {metric_name(metric).lower()}, in metres."),
     ]
-    if session.notes:
-        story.append(_text(f"Notes: {session.notes}"))
-
-    story.append(Paragraph(f"This session: {len(session.shots)} shots", _SECTION))
-    analyses = analyse_by_club(session.shots, metric)
-    story += _tables(analyses, metric, one_session=True)
-    for club, group in groupby(analyses, key=lambda a: a.summary.club):
-        story += _scatter_page(club, list(group), metric)
-
-    shots = [shot for each in sessions for shot in each.shots]
-    heading = f"All sessions: {len(sessions)}, with {len(shots)} shots"
-    story += [PageBreak(), Paragraph(heading, _SECTION)]
-    if len(sessions) == 1:
-        story.append(
-            _text("Only one session is stored, so there is nothing to combine.")
-        )
-    else:
-        first, last = min(s.date for s in sessions), max(s.date for s in sessions)
-        story.append(
-            _text(
-                f"Every shot from {first} to {last}, pooled by club and swing. Mishits "
-                "are worked out again from the pooled shots, so counts can differ from "
-                "those for a single session."
-            )
-        )
-        story += _tables(analyse_by_club(shots, metric), metric, one_session=False)
+    parts: list[list[Flowable]] = []
+    combined = len(sessions) > 1 or not detailed
+    if combined:
+        parts.append(_combined_sessions(sessions, metric, chosen=compare))
+    if compare:
+        parts.append(_session_comparison(sessions, metric))
+    parts += [
+        _one_session(session, metric, scatter_plots, overview=not combined)
+        for session in detailed
+    ]
+    for index, part in enumerate(parts):
+        if index:
+            story.append(PageBreak())
+        story += part
 
     output = BytesIO()
     SimpleDocTemplate(
@@ -119,6 +123,166 @@ def create_report(
         creator="Clubrator",
     ).build(story, onFirstPage=_page_number, onLaterPages=_page_number)
     return output.getvalue()
+
+
+def _combined_sessions(
+    sessions: Sequence[Session], metric: DistanceMetric, chosen: bool
+) -> list[Flowable]:
+    """Every shot pooled. Chosen sessions are named, as others may lie between them."""
+    shots = [shot for session in sessions for shot in session.shots]
+    if chosen:
+        name = "Sessions combined"
+        source = ", ".join(_short_session_name(s) for s in sessions)
+    else:
+        name = "All sessions"
+        source = f"{min(s.date for s in sessions)} to {max(s.date for s in sessions)}"
+    analyses = analyse_by_club(shots, metric)
+    return [
+        Paragraph(f"{name}: {len(sessions)}, with {len(shots)} shots", _SECTION),
+        _text(
+            f"Every shot from {source}, pooled by club and swing. Mishits "
+            "are worked out from the pooled shots, so counts can differ from those "
+            "for a single session."
+        ),
+        *_overview(analyses, metric),
+        *_tables(analyses, metric, one_session=False),
+    ]
+
+
+def _session_comparison(
+    sessions: Sequence[Session], metric: DistanceMetric
+) -> list[Flowable]:
+    """For each club and swing, a table and box plots with a row for each session."""
+    story: list[Flowable] = [
+        Paragraph(f"Comparison of {len(sessions)} sessions", _SECTION),
+        _text(
+            f"{metric_name(metric)}, for each club and swing used in more than one "
+            "session. Mishits are worked out within each session. Each plot has its "
+            "own scale."
+        ),
+    ]
+    comparisons = compare_sessions(sessions, metric)
+    alone = [c for c in comparisons if len(c.sessions) == 1]
+    if alone:
+        names = ", ".join(f"{c.club} {c.swing or 'not recorded'}" for c in alone)
+        story.append(_text(f"Used in only one session, so not compared: {names}."))
+    compared = [c for c in comparisons if len(c.sessions) > 1]
+    for club, group in groupby(compared, key=lambda c: c.club):
+        before: list[Flowable] = [Paragraph(escape(club), _CLUB_TITLE)]
+        for comparison in group:
+            story.append(KeepTogether([*before, *_compared_swing(comparison, metric)]))
+            before = []
+    return story
+
+
+def _compared_swing(
+    comparison: SessionComparison, metric: DistanceMetric
+) -> list[Flowable]:
+    measurement = _distances(metric)[0]
+    rows, boxes = [], []
+    for session, analysis in comparison.sessions:
+        d = _distribution(analysis, measurement)
+        name = _short_session_name(session)
+        boxes.append(Box(comparison.swing, d, name))
+        rows.append(
+            [
+                name,
+                str(d.count),
+                _one_decimal(d.median),
+                _one_decimal(d.spread),
+                str(len(analysis.mishits.shots)),
+            ]
+        )
+    title = f"Swing: {comparison.swing or 'not recorded'}"
+    missing = sum(box.distribution.missing for box in boxes)
+    if missing:
+        title += f", no value for {missing}"
+    block: list[Flowable] = [
+        Paragraph(title, _MEASUREMENT_TITLE),
+        _grid(["Session"], ["Shots", "Median", "Spread", "Mishits"], rows),
+    ]
+    scale = scale_for(box.distribution for box in boxes)
+    if scale is not None:
+        block += [
+            box_plot(some, scale, "Distance (m)", _WIDTH)
+            for some in batched(boxes, _BOXES_PER_PLOT)
+        ]
+    return block
+
+
+def _one_session(
+    session: Session, metric: DistanceMetric, scatter_plots: bool, overview: bool
+) -> list[Flowable]:
+    heading = f"This session, {_session_name(session)}: {len(session.shots)} shots"
+    story: list[Flowable] = [Paragraph(heading, _SECTION)]
+    if session.notes:
+        story.append(_text(f"Notes: {session.notes}"))
+    analyses = analyse_by_club(session.shots, metric)
+    if overview:
+        story += _overview(analyses, metric)
+    story += _tables(analyses, metric, one_session=True)
+    if scatter_plots:
+        for club, group in groupby(analyses, key=lambda a: a.summary.club):
+            story += _scatter_page(club, list(group), metric)
+    return story
+
+
+def _overview(
+    analyses: Sequence[ClubAnalysis], metric: DistanceMetric
+) -> list[Flowable]:
+    """A table of median and spread, with a row for each club and columns of swings."""
+    if not analyses:
+        return []
+    measurement = _distances(metric)[0]
+    found = {
+        (a.summary.club, a.summary.swing): _distribution(a, measurement)
+        for a in analyses
+    }
+    clubs = dict.fromkeys(club for club, _ in found)
+    used = {swing for _, swing in found}
+    swings = [swing for swing in SWING_ORDER if swing in used]
+
+    rows: list[list[str]] = []
+    italics = []
+    for row, club in enumerate(clubs, start=1):  # the headings are row 0
+        cells = [club]
+        for column, swing in enumerate(swings, start=1):
+            d = found.get((club, swing))
+            if d is None or d.median is None or d.spread is None:
+                cells.append("--")
+                continue
+            cells.append(f"{d.median:.1f} ({d.spread:.1f})")
+            if d.count < _LOW_COUNT:
+                cell = (column, row)
+                italics.append(("FONTNAME", cell, cell, "Helvetica-Oblique"))
+        rows.append(cells)
+
+    headings = [swing.capitalize() if swing else "Not recorded*" for swing in swings]
+    table = _grid(["Club"], headings, rows)
+    table.setStyle(TableStyle(italics))
+    story: list[Flowable] = [
+        Paragraph(f"{_distance_name(metric)} by club and swing", _TABLE_TITLE),
+        _text(
+            f"Median {metric_name(metric).lower()}, in metres, with the spread in "
+            "brackets. Spread is the width of the middle half of the shots."
+        ),
+        table,
+    ]
+    if italics:
+        note = (
+            f"<i>Italics</i>: fewer than {_LOW_COUNT} shots, so the median and spread "
+            "are unreliable."
+        )
+        story.append(Paragraph(note, _BODY))
+    if None in used:
+        story.append(
+            _text(
+                "* No swing type was noted for these shots, so they may mix full, half "
+                "and quarter swings. If so, the median is not typical of any one "
+                "swing, and the spread shows the mix of swings more than consistency."
+            )
+        )
+    return story
 
 
 def metric_name(metric: DistanceMetric) -> str:
@@ -135,6 +299,11 @@ def _distance_name(metric: DistanceMetric) -> str:
 def _session_name(session: Session) -> str:
     name = f"{session.date.day} {session.date:%B %Y}"
     return name if session.sequence == 1 else f"{name}, session {session.sequence}"
+
+
+def _short_session_name(session: Session) -> str:
+    name = f"{session.date.day} {session.date:%b %Y}"
+    return name if session.sequence == 1 else f"{name} ({session.sequence})"
 
 
 def _tables(

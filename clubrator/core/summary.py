@@ -5,7 +5,7 @@ from statistics import quantiles
 
 from clubrator.core.models import DistanceMetric, Shot, SwingType
 
-_SWING_ORDER = (SwingType.FULL, SwingType.HALF, SwingType.QUARTER, None)
+SWING_ORDER = (SwingType.FULL, SwingType.HALF, SwingType.QUARTER, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,7 +51,7 @@ def summarise_by_club(
         longest[s.club] = max(longest[s.club], s.median or 0.0)
     return sorted(
         summaries,
-        key=lambda s: (-longest[s.club], s.club, _SWING_ORDER.index(s.swing)),
+        key=lambda s: (-longest[s.club], s.club, SWING_ORDER.index(s.swing)),
     )
 
 
