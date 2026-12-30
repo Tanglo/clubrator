@@ -1,6 +1,20 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """Scatter plots of one measurement against shot number."""
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from reportlab.graphics.charts.lineplots import LinePlot
@@ -9,17 +23,11 @@ from reportlab.graphics.widgets.markers import Marker
 from reportlab.lib.colors import Color, white
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
-from clubrator.core.models import Shot, SwingType
-from clubrator.report.style import AXIS, GRID, INK, MUTED, SWING_COLOURS
+from clubrator.core.models import Shot
+from clubrator.report.style import AXIS, GRID, INK, MUTED, SwingStyle
 
-# Each swing has its own shape as well as colour, for anyone who needs it.
-_SWING_SHAPES: dict[SwingType | None, tuple[str, float]] = {
-    SwingType.QUARTER: ("FilledCircle", 5.5),
-    SwingType.HALF: ("FilledSquare", 5),
-    SwingType.FULL: ("FilledTriangle", 7.5),
-    None: ("FilledCircle", 5.5),
-}
 _LEFT = 25
+_LEGEND_LINE = 13
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +48,7 @@ def scatter(
     shots: Sequence[Shot],
     mishits: Collection[Shot],
     measurement: Measurement,
+    styles: Mapping[str | None, SwingStyle],
     width: float,
     height: float,
 ) -> Drawing:
@@ -49,6 +58,7 @@ def scatter(
         shots: The shots to plot. The title counts any without a value.
         mishits: Which of the shots to ring.
         measurement: What to plot against shot number.
+        styles: The style of every swing type used.
         width: The width of the drawing, in points.
         height: The height of the drawing, in points.
     """
@@ -67,8 +77,8 @@ def scatter(
         return drawing
 
     series = [
-        ([shot for shot in values if shot.swing == swing], _swing_marker(swing))
-        for swing in _SWING_SHAPES
+        ([shot for shot in values if shot.swing == swing], _swing_marker(style))
+        for swing, style in styles.items()
     ]
     series.append(([shot for shot in values if shot in mishits], _mishit_marker()))
     series = [(group, marker) for group, marker in series if group]
@@ -108,38 +118,45 @@ def scatter(
 
 
 def legend(
-    swings: Collection[SwingType | None], has_mishits: bool, width: float
+    styles: Mapping[str | None, SwingStyle], has_mishits: bool, width: float
 ) -> Drawing:
-    """Draw the key to the markers used by scatter.
+    """Draw the key to the markers used by scatter, on as many lines as it needs.
 
     Args:
-        swings: The swing types to include. None is a swing that was not recorded.
+        styles: The styles to include. None is a swing that was not recorded.
         has_mishits: Whether to include the ring around mishits.
         width: The width of the drawing, in points.
     """
     entries = [
-        (_swing_marker(swing), swing or "not recorded")
-        for swing in _SWING_SHAPES
-        if swing in swings
+        (_swing_marker(style), swing or "not recorded")
+        for swing, style in styles.items()
     ]
     if has_mishits:
         entries.append((_mishit_marker(), "mishit"))
 
-    drawing = Drawing(width, 18)
-    x = 5.0
+    placed = []
+    x, line = 5.0, 0
     for marker, label in entries:
-        marker.x, marker.y = x, 11
+        label_width = stringWidth(label, "Helvetica", 8)
+        if x > 5 and x + 8 + label_width > width:
+            x, line = 5.0, line + 1
+        placed.append((marker, label, x, line))
+        x += 8 + label_width + 20
+
+    height = 18 + line * _LEGEND_LINE
+    drawing = Drawing(width, height)
+    for marker, label, x, line in placed:
+        y = height - 7 - line * _LEGEND_LINE
+        marker.x, marker.y = x, y
         drawing.add(marker)
-        drawing.add(String(x + 8, 8, label, fontSize=8, fillColor=MUTED))
-        x += 8 + stringWidth(label, "Helvetica", 8) + 20
+        drawing.add(String(x + 8, y - 3, label, fontSize=8, fillColor=MUTED))
     return drawing
 
 
-def _swing_marker(swing: SwingType | None) -> Marker:
-    kind, size = _SWING_SHAPES[swing]
+def _swing_marker(style: SwingStyle) -> Marker:
     # The thin white outline separates shots that overlap.
     return _marker(
-        kind, size, fill=SWING_COLOURS[swing], outline=white, outline_width=0.4
+        style.shape, style.size, fill=style.colour, outline=white, outline_width=0.4
     )
 
 

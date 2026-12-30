@@ -1,13 +1,25 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """The median and quartiles of distance, by club and swing type."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from statistics import quantiles
 
-from clubrator.core.models import DistanceMetric, Shot, SwingType
-
-SWING_ORDER = (SwingType.FULL, SwingType.HALF, SwingType.QUARTER, None)
+from clubrator.core.models import DistanceMetric, Shot
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,7 +32,7 @@ class ClubSummary:
 
     club: str
     """The club name."""
-    swing: SwingType | None
+    swing: str | None
     """The swing type, or None if it was not recorded."""
     shots: int
     """How many shots the statistics are worked out from."""
@@ -40,18 +52,24 @@ def summarise_by_club(
     shots: Iterable[Shot],
     metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE,
     min_distance: float | None = None,
+    swing_types: Sequence[str] = (),
 ) -> list[ClubSummary]:
     """Summarise shots for each club, split by swing type.
 
-    Clubs are ordered by their longest median, then from full to quarter swings.
+    Clubs are ordered by their longest median, then by swing type, with swings that were
+    not recorded last.
 
     Args:
         shots: The shots to summarise, from any number of sessions.
         metric: The distance to use.
         min_distance: Shots shorter than this, in metres, are left out of the
             statistics, but counted. None includes every shot.
+        swing_types: The order of the swing types. Any others follow, in the order the
+            shots use them.
     """
-    groups: defaultdict[tuple[str, SwingType | None], list[float | None]]
+    shots = tuple(shots)
+    order: list[str | None] = [*all_swing_types(shots, swing_types), None]
+    groups: defaultdict[tuple[str, str | None], list[float | None]]
     groups = defaultdict(list)
     for shot in shots:
         groups[shot.club, shot.swing].append(shot.distance(metric))
@@ -65,13 +83,24 @@ def summarise_by_club(
         longest[s.club] = max(longest[s.club], s.median or 0.0)
     return sorted(
         summaries,
-        key=lambda s: (-longest[s.club], s.club, SWING_ORDER.index(s.swing)),
+        key=lambda s: (-longest[s.club], s.club, order.index(s.swing)),
     )
+
+
+def all_swing_types(shots: Iterable[Shot], swing_types: Sequence[str]) -> list[str]:
+    """The swing types given, then any others in the order the shots use them.
+
+    Args:
+        shots: The shots, which may use swing types that were not given.
+        swing_types: The swing types that come first, whether or not they are used.
+    """
+    used = (shot.swing for shot in shots if shot.swing is not None)
+    return list(dict.fromkeys([*swing_types, *used]))
 
 
 def _summarise(
     club: str,
-    swing: SwingType | None,
+    swing: str | None,
     distances: list[float | None],
     min_distance: float | None,
 ) -> ClubSummary:

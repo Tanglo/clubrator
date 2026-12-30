@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """Keeps sessions in a SQLite database file."""
 
 import sqlite3
@@ -8,12 +22,12 @@ from datetime import date
 from os import PathLike
 from pathlib import Path
 
-from clubrator.core.models import Session, Shot, SwingType
+from clubrator.core.models import Session, Shot
 
 # Marks the file as Clubrator's, so other SQLite files are not changed by mistake.
 _APPLICATION_ID = 0x436C7562  # "Club"
 # Raise this whenever _SCHEMA changes, including when Shot gains a field.
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SCHEMA = f"""
 BEGIN;
 PRAGMA application_id = {_APPLICATION_ID};
@@ -24,6 +38,10 @@ CREATE TABLE sessions (
     sequence INTEGER NOT NULL,
     notes TEXT,
     UNIQUE (date, sequence)
+);
+CREATE TABLE swing_types (
+    position INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE
 );
 CREATE TABLE shots (
     id INTEGER PRIMARY KEY,
@@ -50,7 +68,7 @@ CREATE TABLE shots (
     from_centre_raw TEXT,
     proximity_to_hole_raw TEXT,
     target_raw TEXT,
-    swing TEXT
+    swing TEXT REFERENCES swing_types (name) ON UPDATE CASCADE
 );
 CREATE INDEX shots_by_session ON shots (session_id);
 COMMIT;
@@ -101,8 +119,6 @@ def load_sessions(path: str | PathLike[str]) -> list[Session]:
             f"SELECT session_id, {columns} FROM shots ORDER BY id"
         ):
             shot = dict(zip(_SHOT_COLUMNS, values, strict=True))
-            if shot["swing"] is not None:
-                shot["swing"] = SwingType(shot["swing"])
             shots[session_id].append(Shot(**shot))
         return [
             Session(
@@ -115,25 +131,58 @@ def load_sessions(path: str | PathLike[str]) -> list[Session]:
         ]
 
 
-def save_sessions(path: str | PathLike[str], sessions: Iterable[Session]) -> None:
-    """Add sessions to a database, replacing any with the same date and sequence.
-
-    Other sessions in the database are kept. If anything fails, nothing is changed.
+def load_swing_types(path: str | PathLike[str]) -> list[str]:
+    """Read the swing types in a database, in the order they were added.
 
     Args:
-        path: The database file, which must exist.
-        sessions: The sessions to add.
+        path: The database file.
 
     Raises:
         FileNotFoundError: There is no such file.
         DatabaseError: The file is not a Clubrator database, is from an unsupported
-            version, or cannot be changed.
+            version, or cannot be read.
+    """
+    with _open(Path(path)) as connection:
+        rows = connection.execute("SELECT name FROM swing_types ORDER BY position")
+        return [name for (name,) in rows]
+
+
+def save_sessions(
+    path: str | PathLike[str],
+    sessions: Iterable[Session],
+    new_swing_types: Iterable[str] = (),
+) -> None:
+    """Add sessions to a database, replacing any with the same date and sequence.
+
+    Other sessions in the database are kept. If anything fails, nothing is changed.
+    Swing types have to be added on purpose, so that a typing mistake is not stored as
+    a new one.
+
+    Args:
+        path: The database file, which must exist.
+        sessions: The sessions to add.
+        new_swing_types: Swing types to add first, in order. Any that the database
+            already has are left as they are.
+
+    Raises:
+        FileNotFoundError: There is no such file.
+        DatabaseError: The file is not a Clubrator database, is from an unsupported
+            version, or cannot be changed, or a session has a swing type that is
+            neither in the database nor among the new ones.
     """
     path = Path(path)
     columns = ", ".join(_SHOT_COLUMNS)
     marks = ", ".join("?" for _ in _SHOT_COLUMNS)
     with _open(path) as connection:
+        connection.executemany(
+            "INSERT OR IGNORE INTO swing_types (name) VALUES (?)",
+            ((name,) for name in new_swing_types),
+        )
+        known = {name for (name,) in connection.execute("SELECT name FROM swing_types")}
         for session in sessions:
+            for shot in session.shots:
+                if shot.swing is not None and shot.swing not in known:
+                    raise DatabaseError(f"{path}: unknown swing type {shot.swing!r}")
             key = (session.date.isoformat(), session.sequence)
             connection.execute(
                 "DELETE FROM sessions WHERE date = ? AND sequence = ?", key
@@ -149,6 +198,29 @@ def save_sessions(path: str | PathLike[str], sessions: Iterable[Session]) -> Non
                     for shot in session.shots
                 ),
             )
+
+
+def remove_sessions(path: str | PathLike[str], sessions: Iterable[Session]) -> None:
+    """Remove sessions from a database, with their shots and notes.
+
+    Swing types are kept, even if no other session uses them. If anything fails, nothing
+    is changed.
+
+    Args:
+        path: The database file, which must exist.
+        sessions: The sessions to remove, which are found by date and sequence. Any that
+            are not in the database are ignored.
+
+    Raises:
+        FileNotFoundError: There is no such file.
+        DatabaseError: The file is not a Clubrator database, is from an unsupported
+            version, or cannot be changed.
+    """
+    with _open(Path(path)) as connection:
+        connection.executemany(
+            "DELETE FROM sessions WHERE date = ? AND sequence = ?",
+            ((s.date.isoformat(), s.sequence) for s in sessions),
+        )
 
 
 @contextmanager
@@ -171,10 +243,16 @@ def _open(path: Path) -> Iterator[sqlite3.Connection]:
             raise DatabaseError(f"{path}: not a Clubrator database")
         (version,) = connection.execute("PRAGMA user_version").fetchone()
         if version != _SCHEMA_VERSION:
-            raise DatabaseError(
+            message = (
                 f"{path}: database version {version} is not supported, "
                 f"expected {_SCHEMA_VERSION}"
             )
+            if version < _SCHEMA_VERSION:
+                message += (
+                    ". It is from an older Clubrator. Move or rename it, then import "
+                    "your sessions into a new database"
+                )
+            raise DatabaseError(message)
         yield connection
 
 

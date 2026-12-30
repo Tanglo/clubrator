@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """Checks that the README's tables match the flags and metrics in the code."""
 
 import argparse
@@ -23,7 +37,8 @@ def test_options_table_matches_the_commands() -> None:
         for flag in _quoted(option):
             documented[flag.split()[0]] = names
 
-    assert documented == actual
+    # Flags that come before the command, such as --version, are checked below.
+    assert {flag: names for flag, names in documented.items() if names} == actual
 
 
 def test_every_flag_before_the_command_is_in_the_options_table() -> None:

@@ -1,6 +1,6 @@
 # Clubrator session notes
 #
-# Save a copy next to the session's .csv, with the same name but ending in .txt:
+# Keep this next to the session's .csv, with the same name but ending in .txt:
 #   shot_data 20261221.csv
 #   shot_data 20261221.txt
 #
@@ -14,8 +14,10 @@ notes =
 
 [swings]
 # One line per block of shots, using the shot numbers in the .csv:
-#   first-last = quarter, half or full
+#   first-last = swing type
 #
+# - The swing types are up to you, such as quarter, half, full or half punch. Use the
+#   same name each time. Capitals do not matter. You are asked before a new one is added.
 # - Both numbers are included, and "end" means the last shot.
 # - A single shot can be written on its own, such as 57 = half
 # - Leave out any shots you are unsure of. They count as "not recorded".

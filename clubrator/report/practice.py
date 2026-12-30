@@ -1,9 +1,23 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """The practice report: sessions combined, then compared, then in detail.
 
 The combined sessions and each detailed session have a chapter for each club.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from io import BytesIO
@@ -11,8 +25,10 @@ from itertools import batched, groupby
 from xml.sax.saxutils import escape
 
 from reportlab.graphics.shapes import Drawing
+from reportlab.lib.colors import Color
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import (
     Flowable,
     KeepTogether,
@@ -34,15 +50,16 @@ from clubrator.core.analysis import (
     medians_by_third,
 )
 from clubrator.core.models import DistanceMetric, Session, Shot
-from clubrator.core.summary import SWING_ORDER
+from clubrator.core.summary import all_swing_types
 from clubrator.report.boxplot import Box, Scale, box_plot, scale_for
 from clubrator.report.scatter import Measurement, legend, scatter
-from clubrator.report.style import GRID, INK, MUTED
+from clubrator.report.style import GRID, INK, MUTED, SwingStyle, swing_styles
 
 _MARGIN = 45.0
 _WIDTH = A4[0] - 2 * _MARGIN
 _LABELS_WIDTH = 150.0
 _ROW_HEIGHT = 15.0
+_COLUMN_GAP = 6.0
 _PLOT_HEIGHT = 138.0
 _LOW_COUNT = 10  # figures from fewer shots are marked as unreliable
 _NOTHING = "--"  # shown where there is no figure
@@ -144,6 +161,7 @@ def create_report(
     compare: bool = False,
     compared: str | None = None,
     title: str | None = None,
+    swing_types: Sequence[str] = (),
 ) -> bytes:
     """Build a PDF about the sessions combined, then each of the detailed ones.
 
@@ -159,6 +177,8 @@ def create_report(
         compared: What is compared, for the title of a comparison. None works it out
             from the sessions.
         title: Replaces the usual title completely. None keeps the usual one.
+        swing_types: The order of the swing types, which also decides their colours. Any
+            others follow, in the order the shots use them.
 
     Raises:
         IndexError: There are no sessions to report on.
@@ -174,18 +194,24 @@ def create_report(
         Paragraph(escape(title), _TITLE),
         _text(f"Distances are {metric_name(metric).lower()}, in metres."),
     ]
+    shots = [shot for s in (*sessions, *detailed) for shot in s.shots]
+    swing_types = all_swing_types(shots, swing_types)
     parts: list[list[Flowable]] = []
     combined = len(sessions) > 1 or not detailed
     if combined:
         parts.append(
             _combined_sessions(
-                sessions, metric, chosen=compare, explain_change=bool(detailed)
+                sessions,
+                metric,
+                swing_types,
+                chosen=compare,
+                explain_change=bool(detailed),
             )
         )
     if compare:
-        parts.append(_session_comparison(sessions, metric))
+        parts.append(_session_comparison(sessions, metric, swing_types))
     parts += [
-        _one_session(session, metric, scatter_plots, first=not combined)
+        _one_session(session, metric, swing_types, scatter_plots, first=not combined)
         for session in detailed
     ]
     for index, part in enumerate(parts):
@@ -210,6 +236,7 @@ def create_report(
 def _combined_sessions(
     sessions: Sequence[Session],
     metric: DistanceMetric,
+    swing_types: Sequence[str],
     chosen: bool,
     explain_change: bool,
 ) -> list[Flowable]:
@@ -218,6 +245,7 @@ def _combined_sessions(
     Args:
         sessions: The sessions to pool, oldest first.
         metric: The distance to use.
+        swing_types: Every swing type, in order.
         chosen: Whether these are only some of the sessions, chosen by the user.
         explain_change: Whether to explain change through a session, which only the
             reports on each session show.
@@ -230,7 +258,7 @@ def _combined_sessions(
         name = "All sessions"
         source = f"{min(s.date for s in sessions)} to {max(s.date for s in sessions)}"
     heading = Paragraph(f"{name}: {len(sessions)}, with {len(shots)} shots", _SECTION)
-    analyses = analyse_by_club(shots, metric)
+    analyses = analyse_by_club(shots, metric, swing_types)
     if not analyses:
         return [heading, _text("No shots.")]
     return [
@@ -240,22 +268,23 @@ def _combined_sessions(
             "are worked out from the pooled shots, so counts can differ from those "
             "for a single session."
         ),
-        *_overview(analyses, metric),
+        *_overview(analyses, metric, swing_types),
         *_swing_warning(analyses),
         *_explanations(metric, explain_change),
         PageBreak(),
-        *_club_chapters(analyses, metric, name.lower()),
+        *_club_chapters(analyses, metric, swing_types, name.lower()),
     ]
 
 
 def _session_comparison(
-    sessions: Sequence[Session], metric: DistanceMetric
+    sessions: Sequence[Session], metric: DistanceMetric, swing_types: Sequence[str]
 ) -> list[Flowable]:
     """For each club and swing, a table and box plots with a row for each session.
 
     Args:
         sessions: The sessions to compare.
         metric: The distance to use.
+        swing_types: Every swing type, in order.
     """
     story: list[Flowable] = [
         Paragraph(f"Comparison of {len(sessions)} sessions", _SECTION),
@@ -265,13 +294,16 @@ def _session_comparison(
             "own scale."
         ),
     ]
-    comparisons = compare_sessions(sessions, metric)
+    comparisons = compare_sessions(sessions, metric, swing_types)
+    styles = swing_styles(swing_types)
     alone = [c for c in comparisons if len(c.sessions) == 1]
     if alone:
         names = ", ".join(f"{c.club} {c.swing or 'not recorded'}" for c in alone)
         story.append(_text(f"Used in only one session, so not compared: {names}."))
     blocks = [
-        (c.club, _compared_swing(c, metric)) for c in comparisons if len(c.sessions) > 1
+        (c.club, _compared_swing(c, metric, styles[c.swing].colour))
+        for c in comparisons
+        if len(c.sessions) > 1
     ]
     story += _low_count_note([block for _, block in blocks])
     for club, group in groupby(blocks, key=lambda pair: pair[0]):
@@ -283,7 +315,7 @@ def _session_comparison(
 
 
 def _compared_swing(
-    comparison: SessionComparison, metric: DistanceMetric
+    comparison: SessionComparison, metric: DistanceMetric, colour: Color
 ) -> _TableBlock:
     measurement = _distances(metric)[0]
     rows: list[_Row] = []
@@ -291,7 +323,7 @@ def _compared_swing(
     for session, analysis in comparison.sessions:
         d = _distribution(analysis, measurement)
         name = _short_session_name(session)
-        boxes.append(Box(comparison.swing, d, name))
+        boxes.append(Box(name, d, colour))
         figures = [
             _one_decimal(d.median),
             _one_decimal(d.spread),
@@ -319,13 +351,18 @@ def _compared_swing(
 
 
 def _one_session(
-    session: Session, metric: DistanceMetric, scatter_plots: bool, first: bool
+    session: Session,
+    metric: DistanceMetric,
+    swing_types: Sequence[str],
+    scatter_plots: bool,
+    first: bool,
 ) -> list[Flowable]:
     """Everything about one session.
 
     Args:
         session: The session to report on.
         metric: The distance to use.
+        swing_types: Every swing type, in order.
         scatter_plots: Whether to add a page of scatter plots for each club.
         first: Whether this is the start of the report, which is the only place the
             overview and explanations are needed.
@@ -335,27 +372,35 @@ def _one_session(
     story: list[Flowable] = [Paragraph(heading, _SECTION)]
     if session.notes:
         story.append(_text(f"Notes: {session.notes}"))
-    analyses = analyse_by_club(session.shots, metric)
+    analyses = analyse_by_club(session.shots, metric, swing_types)
     if not analyses:
         return [*story, _text("No shots.")]
     if first:
-        story += _overview(analyses, metric)
+        story += _overview(analyses, metric, swing_types)
     story += _swing_warning(analyses)
     if first:
         story += [*_explanations(metric, explain_change=True), PageBreak()]
     return story + _club_chapters(
-        analyses, metric, name, one_session=True, scatter_plots=scatter_plots
+        analyses,
+        metric,
+        swing_types,
+        name,
+        one_session=True,
+        scatter_plots=scatter_plots,
     )
 
 
 def _overview(
-    analyses: Sequence[ClubAnalysis], metric: DistanceMetric
+    analyses: Sequence[ClubAnalysis], metric: DistanceMetric, swing_types: Sequence[str]
 ) -> list[Flowable]:
     """A table of median and spread, with a row for each club and columns of swings.
+
+    The columns continue in another table when there are too many to fit.
 
     Args:
         analyses: The clubs and swings to include, in the order of the rows.
         metric: The distance to use.
+        swing_types: Every swing type, in order.
     """
     measurement = _distances(metric)[0]
     found = {
@@ -364,7 +409,7 @@ def _overview(
     }
     clubs = dict.fromkeys(club for club, _ in found)
     used = {swing for _, swing in found}
-    swings = [swing for swing in SWING_ORDER if swing in used]
+    swings = [swing for swing in (*swing_types, None) if swing in used]
 
     rows: list[_Row] = []
     for club in clubs:
@@ -384,8 +429,12 @@ def _overview(
             f"Median {metric_name(metric).lower()}, in metres, with the spread in "
             "brackets. Spread is the width of the middle half of the shots."
         ),
-        _grid("Club", headings, rows),
     ]
+    columns = _columns_that_fit(headings, rows)
+    for start in range(0, len(headings), columns):
+        end = start + columns
+        some = [[row[0], *row[start + 1 : end + 1]] for row in rows]
+        story.append(_grid("Club", headings[start:end], some))
     if _has_low_counts(rows):
         note = (
             f"<i>Italics</i>: fewer than {_LOW_COUNT} shots, so the median and spread "
@@ -395,8 +444,8 @@ def _overview(
     if None in used:
         story.append(
             _text(
-                "* No swing type was noted for these shots, so they may mix full, half "
-                "and quarter swings. If so, the median is not typical of any one "
+                "* No swing type was noted for these shots, so they may mix different "
+                "swings. If so, the median is not typical of any one "
                 "swing, and the spread shows the mix of swings more than consistency."
             )
         )
@@ -437,8 +486,8 @@ def _swing_warning(analyses: Sequence[ClubAnalysis]) -> list[Flowable]:
         return []
     return [
         _text(
-            'Shots with swing "not recorded" may mix quarter, half and full '
-            "swings. If so, their spread, mishits and change through the session "
+            'Shots with swing "not recorded" may mix different swings. '
+            "If so, their spread, mishits and change through the session "
             "say little."
         )
     ]
@@ -496,6 +545,7 @@ def _explanations(metric: DistanceMetric, explain_change: bool) -> list[Flowable
 def _club_chapters(
     analyses: Sequence[ClubAnalysis],
     metric: DistanceMetric,
+    swing_types: Sequence[str],
     source: str,
     one_session: bool = False,
     scatter_plots: bool = False,
@@ -505,6 +555,7 @@ def _club_chapters(
     Args:
         analyses: The clubs and swings to include, with those of a club together.
         metric: The distance to use.
+        swing_types: Every swing type, in order.
         source: Which shots these are, because the same club can have a chapter for the
             combined sessions and for each session.
         one_session: Whether to show change through the session.
@@ -517,11 +568,12 @@ def _club_chapters(
         for measurement, _ in measurements
     ]
 
+    styles = swing_styles(swing_types)
     story: list[Flowable] = []
     for club, group in groupby(analyses, key=lambda a: a.summary.club):
         swings = list(group)
         consistency = [
-            _consistency(swings, measurement, axis_label, scale)
+            _consistency(swings, measurement, axis_label, scale, styles)
             for (measurement, axis_label), scale in zip(
                 measurements, scales, strict=True
             )
@@ -542,7 +594,7 @@ def _club_chapters(
             story.append(KeepTogether([*before, *block.flowables()]))
             before = []
         if scatter_plots:
-            story += _scatter_page(club, swings, metric)
+            story += _scatter_page(club, swings, metric, styles)
     return story
 
 
@@ -551,8 +603,16 @@ def _consistency(
     measurement: Measurement,
     axis_label: str,
     scale: Scale | None,
+    styles: Mapping[str | None, SwingStyle],
 ) -> _TableBlock:
-    boxes = [Box(a.summary.swing, _distribution(a, measurement)) for a in analyses]
+    boxes = [
+        Box(
+            _swing_name(a),
+            _distribution(a, measurement),
+            styles[a.summary.swing].colour,
+        )
+        for a in analyses
+    ]
     title = measurement.title
     missing = sum(box.distribution.missing for box in boxes)
     if missing:
@@ -567,15 +627,18 @@ def _consistency(
             _one_decimal(d.spread),
             _percent(d.relative_spread),
         ]
-        rows.append(
-            [box.swing or "not recorded", str(d.count), *_figures(figures, d.count)]
-        )
+        rows.append([box.label, str(d.count), *_figures(figures, d.count)])
     return _TableBlock(
         title,
         "Swing",
         ["Shots", "Lower 25%", "Median", "Upper 25%", "Spread", "Spread %"],
         rows,
-        plots=[box_plot(boxes, scale, axis_label, _WIDTH)] if scale else [],
+        plots=[
+            box_plot(some, scale, axis_label, _WIDTH)
+            for some in batched(boxes, _BOXES_PER_PLOT)
+        ]
+        if scale is not None
+        else [],
         style=_MEASUREMENT_TITLE,
     )
 
@@ -658,7 +721,10 @@ _LAUNCH_ANGLE = Measurement(
 
 
 def _scatter_page(
-    club: str, analyses: Sequence[ClubAnalysis], metric: DistanceMetric
+    club: str,
+    analyses: Sequence[ClubAnalysis],
+    metric: DistanceMetric,
+    styles: Mapping[str | None, SwingStyle],
 ) -> list[Flowable]:
     shots = [shot for a in analyses for shot in a.shots]
     mishits = {shot for a in analyses for shot in a.mishits.shots}
@@ -673,11 +739,16 @@ def _scatter_page(
             signed=True,
         ),
     ]
+    used = {a.summary.swing for a in analyses}
+    styles = {swing: style for swing, style in styles.items() if swing in used}
+    key = legend(styles, bool(mishits), _WIDTH)
+    # The first line of the key is allowed for. Any more take space from the plots.
+    height = _PLOT_HEIGHT - (key.height - 18) / len(measurements)
     return [
         PageBreak(),
         Paragraph(f"{escape(club)}: every shot, by shot number", _SECTION),
-        legend({a.summary.swing for a in analyses}, bool(mishits), _WIDTH),
-        *(scatter(shots, mishits, m, _WIDTH, _PLOT_HEIGHT) for m in measurements),
+        key,
+        *(scatter(shots, mishits, m, styles, _WIDTH, height) for m in measurements),
     ]
 
 
@@ -707,6 +778,21 @@ def _low_count_note(blocks: Sequence[_TableBlock]) -> list[Flowable]:
         f"<i>Italics</i>: worked out from fewer than {_LOW_COUNT} shots, so unreliable."
     )
     return [Paragraph(note, _BODY)]
+
+
+def _columns_that_fit(headings: Sequence[str], rows: Sequence[_Row]) -> int:
+    """How many columns of figures, all of one width, fit in a table. At least one.
+
+    Args:
+        headings: The headings of the columns of figures.
+        rows: The cells of each row, starting with its label.
+    """
+    cells = [c.text if isinstance(c, _Figure) else c for row in rows for c in row[1:]]
+    widest = max(
+        *(stringWidth(heading, "Helvetica-Bold", 9) for heading in headings),
+        *(stringWidth(cell, "Helvetica", 9) for cell in cells),
+    )
+    return max(1, int((_WIDTH - _LABELS_WIDTH) // (widest + _COLUMN_GAP)))
 
 
 def _grid(label: str, headings: Sequence[str], rows: Sequence[_Row]) -> Table:

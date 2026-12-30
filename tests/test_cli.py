@@ -1,13 +1,36 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 import shutil
 from datetime import date
 from pathlib import Path
 
 import pytest
 
-from clubrator import DistanceMetric, Session, create_database, load_sessions
-from clubrator.cli.main import main
+from clubrator import (
+    DistanceMetric,
+    Session,
+    create_database,
+    load_sessions,
+    load_swing_types,
+    save_sessions,
+)
+from clubrator.cli.main import _default_database, main
+from clubrator.importers.notes import create_notes
 
 FIXTURES = str(Path(__file__).parent / "fixtures")
+SWINGS = ["full", "half", "quarter"]
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +43,10 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("builtins.input", unexpected)
     monkeypatch.setattr("clubrator.cli.main._today", lambda: date(2026, 3, 1))
+    # Never the real database. Tests that need the usual place set the home folder.
+    monkeypatch.setattr(
+        "clubrator.cli.main._default_database", lambda: Path("clubrator.db")
+    )
     return tmp_path
 
 
@@ -28,6 +55,7 @@ def stored(folder: Path, capsys: pytest.CaptureFixture[str]) -> Path:
     """A default database holding the fixtures."""
     database = folder / "clubrator.db"
     create_database(database)
+    save_sessions(database, [], SWINGS)
     assert main(["import", FIXTURES]) == 0
     capsys.readouterr()
     return database
@@ -131,16 +159,120 @@ def test_database_path_can_be_chosen(
     other.mkdir()
     database = str(other / "50% #1?.db")
     create_database(database)
+    save_sessions(database, [], SWINGS)
     assert main(["import", FIXTURES, "--database", database]) == 0
     assert main(["summary", "--database", database]) == 0
     assert "Sessions: 2" in capsys.readouterr().out
     assert not (folder / "clubrator.db").exists()
 
 
+def test_usual_database_does_not_depend_on_the_folder(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = folder / "home"
+    home.mkdir()
+    # _default_database was imported before the fixture replaced it.
+    monkeypatch.setattr("clubrator.cli.main._default_database", _default_database)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    reply(monkeypatch, "y")
+    assert main(["import", FIXTURES]) == 0
+    assert len(load_sessions(home / "Clubrator" / "clubrator.db")) == 2
+    elsewhere = folder / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    assert main(["sessions"]) == 0
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_missing_folder_in_a_typed_path_is_not_created(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reply(monkeypatch, "y")
+    assert main(["summary", "--database", "typo/mine.db"]) == 1
+    assert capsys.readouterr().err.startswith("clubrator: error:")
+    assert list(folder.iterdir()) == []
+
+
+def test_version(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("clubrator.cli.main.version", lambda name: "1.2.3")
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out == "clubrator 1.2.3\n"
+
+
+def test_notes_file_is_created_once(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    export = shutil.copy(Path(FIXTURES) / "shot_data 20260105.csv", folder)
+    assert main(["notes", str(export)]) == 0
+    notes = folder / "shot_data 20260105.txt"
+    assert capsys.readouterr().out.startswith(f"Created {notes}\n")
+    assert "[swings]" in notes.read_text(encoding="utf-8")
+
+    notes.write_text("precious", encoding="utf-8")
+    assert main(["notes", str(export)]) == 1
+    assert capsys.readouterr().err.endswith("shot_data 20260105.txt already exists\n")
+    assert notes.read_text(encoding="utf-8") == "precious"
+
+
+def test_notes_need_an_export_with_a_date(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copy(Path(FIXTURES) / "shot_data 20260105.csv", folder / "shot_data.csv")
+    assert main(["notes", "shot_data.csv"]) == 1
+    assert "the filename must end with a date" in capsys.readouterr().err
+    assert not (folder / "shot_data.txt").exists()
+
+
+def test_sessions_are_listed(
+    stored: Path, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    export = folder / "shot_data 20260105-2.csv"
+    shutil.copy(Path(FIXTURES) / "shot_data 20260105.csv", export)
+    assert main(["import", str(export)]) == 0
+    capsys.readouterr()
+    assert main(["sessions"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Session     Shots  With swing type  Notes",
+        "20260105        5                0",
+        "20260105-2      5                0",
+        "20260112        4                3  Ground floor, 50% effort = easy",
+    ]
+
+
+@pytest.mark.parametrize(("answer", "left"), [("y", [12]), ("", [5, 12])])
+def test_sessions_are_removed_only_if_confirmed(
+    stored: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+    left: list[int],
+) -> None:
+    reply(monkeypatch, answer)
+    removed = main(["sessions", "--remove", "20260101..20260106"]) == 0
+    assert removed is (answer == "y")
+    output = capsys.readouterr()
+    assert "To be removed:\n  2026-01-05   Shots: 5" in output.err
+    assert output.out == ("Sessions removed: 1\n" if removed else "")
+    assert [session.date.day for session in load_sessions(stored)] == left
+
+
+def test_nothing_is_removed_if_a_session_is_not_stored(
+    stored: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["sessions", "--remove", "20260105", "20260106"]) == 1
+    assert "no session for 20260106. Stored: 2026-01-05" in capsys.readouterr().err
+    assert len(load_sessions(stored)) == 2
+
+
 def test_import_reports_what_changed(
     folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     create_database("clubrator.db")
+    save_sessions("clubrator.db", [], SWINGS)
     exports = folder / "exports"
     shutil.copytree(FIXTURES, exports)
     shutil.copy(exports / "shot_data 20260105.csv", exports / "a 20260112-2.csv")
@@ -174,6 +306,7 @@ def test_stored_session_is_kept_unless_confirmed(
     folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     create_database("clubrator.db")
+    save_sessions("clubrator.db", [], SWINGS)
     exports = folder / "exports"
     shutil.copytree(FIXTURES, exports)
     assert main(["import", str(exports / "shot_data 20260112.csv")]) == 0
@@ -244,12 +377,79 @@ def test_stored_notes_are_kept_when_shots_are_replaced(
     assert after.shots == (before.shots[0], *before.shots[2:])
 
 
-def test_blank_template_removes_stored_notes(
+def write_session(folder: Path, day: int, swings: str) -> Path:
+    """An export of five shots, with a notes file."""
+    export = folder / f"a 202601{day:02}.csv"
+    shutil.copy(Path(FIXTURES) / "shot_data 20260105.csv", export)
+    export.with_suffix(".txt").write_text(f"[swings]\n{swings}\n", encoding="utf-8")
+    return export
+
+
+def test_new_swing_types_are_added_once_confirmed(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_database("clubrator.db")
+    save_sessions("clubrator.db", [], ["full"])
+    write_session(folder, 1, "1 = Punch\n2-3 = half\n4 = ful")
+    write_session(folder, 2, "1-2 = half\n3 = hlaf\n4-5 = full")
+    questions = []
+
+    def agree(question: str) -> str:
+        questions.append(question)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", agree)
+    assert main(["import", str(folder)]) == 0
+    assert questions == ["Add them all? [y/N] "]
+    assert capsys.readouterr().err.splitlines() == [
+        "New swing types:",
+        "  punch   Shots: 1   In: 2026-01-01",
+        "  half    Shots: 4   In: 2026-01-01 and 1 more",
+        "  ful     Shots: 1   In: 2026-01-01   Did you mean 'full'?",
+        "  hlaf    Shots: 1   In: 2026-01-02   Did you mean 'half'?",
+    ]
+    types = ["full", "punch", "half", "ful", "hlaf"]
+    assert load_swing_types("clubrator.db") == types
+    assert main(["import", str(folder)]) == 0
+    assert len(questions) == 1
+
+
+def test_nothing_is_imported_if_a_new_swing_type_is_refused(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    create_database("clubrator.db")
+    write_session(folder, 1, "")
+    write_session(folder, 2, "1-end = ful")
+    reply(monkeypatch, "")
+    assert main(["import", str(folder)]) == 1
+    output = capsys.readouterr()
+    assert "error: nothing imported. Correct the notes files" in output.err
+    assert output.out == ""
+    assert load_sessions("clubrator.db") == []
+    assert load_swing_types("clubrator.db") == []
+
+
+def test_swing_types_of_a_session_that_is_kept_are_not_added(
     stored: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    template = Path(__file__).parent.parent / "templates/session notes template.txt"
-    shutil.copy(template, folder / "shot_data 20260112.txt")
+    export = write_session(folder, 5, "1-end = punch")
+    questions = []
+
+    def refuse(question: str) -> str:
+        questions.append(question)
+        return "n"
+
+    monkeypatch.setattr("builtins.input", refuse)
+    assert main(["import", str(export)]) == 0
+    assert questions == ["Replace the stored copies, including their notes? [y/N] "]
+    assert load_swing_types(stored) == SWINGS
+
+
+def test_blank_notes_file_removes_stored_notes(
+    stored: Path, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     export = shutil.copy(Path(FIXTURES) / "shot_data 20260112.csv", folder)
+    create_notes(folder / "shot_data 20260112.csv")
     reply(monkeypatch, "y")
     assert main(["import", str(export)]) == 0
     [_, after] = load_sessions(stored)
@@ -368,8 +568,10 @@ def test_report_contents_can_be_chosen(
         compared: bool,
         label: str | None,
         title: str | None,
+        swing_types: list[str],
     ) -> bytes:
         days = [[s.date.day for s in some] for some in (everything, chosen)]
+        assert swing_types == SWINGS
         calls.append((*days, plots, compared))
         return b""
 

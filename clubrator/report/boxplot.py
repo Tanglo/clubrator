@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """Horizontal box plots, with a row for each swing type or session."""
 
 from collections.abc import Iterable, Sequence
@@ -7,10 +21,10 @@ from typing import Any
 from reportlab.graphics.charts.axes import XValueAxis
 from reportlab.graphics.shapes import Circle, Drawing, Line, Rect, String
 from reportlab.lib.colors import Color, linearlyInterpolatedColor, white
+from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from clubrator.core.analysis import Distribution
-from clubrator.core.models import SwingType
-from clubrator.report.style import AXIS, GRID, INK, MUTED, SWING_COLOURS
+from clubrator.report.style import AXIS, GRID, INK, MUTED
 
 _LEFT = 80
 _RIGHT = 8
@@ -21,14 +35,14 @@ _BOX_HEIGHT = 11
 
 @dataclass(frozen=True, slots=True)
 class Box:
-    """One row, coloured by swing, and labelled with it unless a label is given."""
+    """One row of a box plot."""
 
-    swing: SwingType | None
-    """The swing type, or None if it was not recorded."""
+    label: str
+    """What the row is."""
     distribution: Distribution
     """The values to draw."""
-    label: str | None = None
-    """Replaces the swing type as the label."""
+    colour: Color
+    """The colour of the box and whiskers."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +105,8 @@ def box_plot(
 
     for index, box in enumerate(boxes):
         y = _AXIS_HEIGHT + rows_height - (index + 0.5) * _ROW_HEIGHT
-        label = box.label or box.swing or "not recorded"
-        drawing.add(String(0, y - 3, label, fontSize=8, fillColor=INK))
+        size = min(8, 8 * (_LEFT - 6) / max(stringWidth(box.label, "Helvetica", 8), 1))
+        drawing.add(String(0, y - 3, box.label, fontSize=size, fillColor=INK))
         _draw_box(drawing, axis, y, box)
     return drawing
 
@@ -107,7 +121,7 @@ def _draw_box(drawing: Drawing, axis: Any, y: float, box: Box) -> None:
         or d.upper_whisker is None
     ):
         return
-    colour = SWING_COLOURS[box.swing]
+    colour = box.colour
     left, middle, right = (
         axis.scale(value) for value in (d.lower_quartile, d.median, d.upper_quartile)
     )

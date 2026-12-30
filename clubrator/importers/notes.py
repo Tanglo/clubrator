@@ -1,14 +1,33 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """Reader for the notes file a player can keep next to each session."""
 
 import configparser
 import re
 from dataclasses import dataclass, field, replace
+from importlib.resources import files
 from pathlib import Path
 
-from clubrator.core.models import Session, SwingType
+from clubrator.core.models import Session
 
 # Some editors turn a typed hyphen into a longer dash, so accept those too.
 _BLOCK = re.compile(r"(\d+)(?:\s*[-\u2013\u2014]\s*(\d+|end))?")
+# "#" is left out so that a comment after a swing type is not taken as part of it.
+_SWING = re.compile(r"[^\W_][\w '/.%+-]*")
+_LONGEST_SWING = 20  # the report has to fit it in a table heading
+_RESERVED = "not recorded"
 
 
 class NotesFormatError(ValueError):
@@ -21,7 +40,7 @@ class SessionNotes:
 
     text: str | None = None
     """The free text, or None without any."""
-    swings: dict[int, SwingType] = field(default_factory=dict)
+    swings: dict[int, str] = field(default_factory=dict)
     """Swing types by shot number. Shots that were not listed are left out."""
 
 
@@ -33,6 +52,23 @@ def find_notes(export: Path) -> Path | None:
     """
     path = export.with_suffix(".txt")
     return path if path.is_file() else None
+
+
+def create_notes(export: Path) -> Path:
+    """Put a blank notes file beside an export, and return its path.
+
+    Args:
+        export: The export, which is not checked.
+
+    Raises:
+        FileExistsError: There is already a notes file. It is left as it is.
+        OSError: The file cannot be created.
+    """
+    template = files("clubrator") / "templates" / "session notes template.txt"
+    path = export.with_suffix(".txt")
+    with path.open("x", encoding="utf-8") as file:
+        file.write(template.read_text(encoding="utf-8"))
+    return path
 
 
 def copy_notes(source: Session, target: Session) -> Session:
@@ -87,17 +123,11 @@ def _check_names(parser: configparser.ConfigParser) -> None:
             raise ValueError(f"unknown name {min(unknown)!r} in [session]")
 
 
-def _parse_swings(blocks: dict[str, str], last_shot: int) -> dict[int, SwingType]:
-    swings: dict[int, SwingType] = {}
+def _parse_swings(blocks: dict[str, str], last_shot: int) -> dict[int, str]:
+    swings: dict[int, str] = {}
     block_of: dict[int, str] = {}
     for block, name in blocks.items():
-        try:
-            swing = SwingType(name.lower())
-        except ValueError:
-            raise ValueError(
-                f"unknown swing {name!r} for shots {block!r}, "
-                f"use one of: {', '.join(SwingType)}"
-            ) from None
+        swing = _parse_swing(name, block)
         for shot in _parse_block(block, last_shot):
             if shot in swings:
                 raise ValueError(
@@ -106,6 +136,35 @@ def _parse_swings(blocks: dict[str, str], last_shot: int) -> dict[int, SwingType
             swings[shot] = swing
             block_of[shot] = block
     return swings
+
+
+def _parse_swing(name: str, block: str) -> str:
+    """Tidy a swing type, so that "Half  punch" is the same as "half punch".
+
+    Args:
+        name: The swing type as typed.
+        block: The shots it is for, to name in an error.
+
+    Raises:
+        ValueError: The name cannot be used.
+    """
+    swing = " ".join(name.lower().split())
+    if not swing:
+        raise ValueError(f"no swing type for shots {block!r}")
+    if swing == _RESERVED:
+        raise ValueError(
+            f"{_RESERVED!r} cannot be a swing type, so leave out shots {block!r}"
+        )
+    if len(swing) > _LONGEST_SWING:
+        raise ValueError(
+            f"swing type {swing!r} is longer than {_LONGEST_SWING} characters"
+        )
+    if _SWING.fullmatch(swing) is None:
+        raise ValueError(
+            f"swing type {swing!r} must start with a letter or number, and can only "
+            "have letters, numbers, spaces and _ ' / . % + -"
+        )
+    return swing
 
 
 def _parse_block(block: str, last_shot: int) -> range:

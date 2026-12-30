@@ -12,5 +12,5 @@ __pycache__/
 /tests/data/
 !tests/fixtures/**/*.csv
 !tests/fixtures/**/*.txt
-!tests/templates/**/*.txt
+!clubrator/templates/**/*.txt
 .DS_Store

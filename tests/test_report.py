@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 import base64
 import re
 import zlib
@@ -10,7 +24,6 @@ import pytest
 from clubrator import (
     DistanceMetric,
     Session,
-    SwingType,
     compare_sessions,
     describe,
     read_session,
@@ -100,8 +113,8 @@ def test_overview_is_the_first_data_and_not_repeated(sessions: list[Session]) ->
 def test_overview_table(sessions: list[Session]) -> None:
     [page, *_] = page_text(create_report(sessions))
     table = page.split("by club and swing")[2].split("Distance and consistency")[0]
-    assert "Club\nFull\nHalf\nQuarter\nNot recorded*\n" in table
-    assert "\n9i\n80.0 (0.0)\n--\n--\n50.0 (10.0)\n" in table
+    assert "Club\nQuarter\nHalf\nFull\nNot recorded*\n" in table
+    assert "\n9i\n--\n--\n80.0 (0.0)\n50.0 (10.0)\n" in table
     assert "fewer than 10 shots" in table
     assert "* No swing type was noted" in table
 
@@ -110,7 +123,7 @@ def test_overview_table(sessions: list[Session]) -> None:
 def test_overview_marks_low_counts(
     sessions: list[Session], count: int, low: bool
 ) -> None:
-    shot = replace(sessions[0].shots[0], swing=SwingType.FULL)
+    shot = replace(sessions[0].shots[0], swing="full")
     session = replace(sessions[0], shots=(shot,) * count)
     pdf = create_report([session])
     assert (b"Helvetica-Oblique" in pdf) is low
@@ -121,6 +134,46 @@ def test_overview_marks_low_counts(
     assert "Club\nFull\n" in page
     assert "Half" not in page.split("Distance and consistency")[0]
     assert "No swing type was noted" not in page
+
+
+def many_swings(session: Session, count: int) -> tuple[Session, list[str]]:
+    """The session with one shot of each of many swing types, with long names."""
+    names = [f"wide swing number {index}" for index in range(count)]
+    shot = session.shots[0]
+    shots = tuple(replace(shot, number=n, swing=s) for n, s in enumerate(names, 1))
+    return replace(session, shots=shots), names
+
+
+def test_overview_continues_when_the_swings_do_not_fit(
+    sessions: list[Session],
+) -> None:
+    session, names = many_swings(sessions[0], 7)
+    [page, *_] = page_text(create_report([session]))
+    table = page.split("fewer than 10 shots")[0]
+    assert table.count("\nClub\n") > 1
+    for name in names:
+        assert table.count(f"\n{name.capitalize()}\n") == 1
+
+
+def test_key_to_many_swings_fits_with_its_plots(sessions: list[Session]) -> None:
+    session, names = many_swings(sessions[0], 12)
+    pages = page_text(create_report([session], [session], scatter_plots=True))
+    [plots] = [page for page in pages if "every shot, by shot number" in page]
+    assert all(f"\n{name}\n" in plots for name in names)
+    assert "\nCurve (" in plots
+
+
+def test_box_plots_of_very_many_swings_fit(sessions: list[Session]) -> None:
+    session, names = many_swings(sessions[0], 40)
+    text = "\n".join(page_text(create_report([session])))
+    # Once in each of three tables with plots, in those plots, and in two other tables.
+    assert text.splitlines().count(names[-1]) == 8
+
+
+def test_swing_types_follow_the_order_given(sessions: list[Session]) -> None:
+    order = ["half", "unused", "full"]
+    [page, *_] = page_text(create_report(sessions, swing_types=order))
+    assert "Club\nHalf\nFull\nQuarter\nNot recorded*\n" in page
 
 
 def test_comparison(sessions: list[Session]) -> None:
@@ -241,7 +294,7 @@ def test_low_counts_depend_on_the_shots_behind_each_figure(
         replace(
             sessions[0].shots[0],
             number=number,
-            swing=SwingType.FULL,
+            swing="full",
             flat_carry_range_m=distance,
         )
         for number, distance in enumerate(distances, start=1)
@@ -253,7 +306,7 @@ def test_low_counts_depend_on_the_shots_behind_each_figure(
 
 
 def test_comparison_marks_low_counts(sessions: list[Session]) -> None:
-    shot = replace(sessions[0].shots[0], swing=SwingType.FULL, flat_carry_range_m=55.0)
+    shot = replace(sessions[0].shots[0], swing="full", flat_carry_range_m=55.0)
     few = replace(sessions[0], shots=(shot,) * 9)
     enough = replace(sessions[1], shots=(shot,) * 10)
     pdf = create_report([few, enough], compare=True)

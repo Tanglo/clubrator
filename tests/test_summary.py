@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 from pathlib import Path
 
 import pytest
@@ -6,13 +20,12 @@ from clubrator import (
     ClubSummary,
     DistanceMetric,
     Shot,
-    SwingType,
     read_sessions,
     summarise_by_club,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
-QUARTER, HALF, FULL = SwingType.QUARTER, SwingType.HALF, SwingType.FULL
+QUARTER, HALF, FULL = "quarter", "half", "full"
 
 
 @pytest.fixture
@@ -26,10 +39,16 @@ def test_summary_uses_flat_range_carry_by_default(shots: list[Shot]) -> None:
     assert summarise_by_club(shots) == [
         ClubSummary("9i", FULL, 1, 0, 0, 80, 80, 80),
         ClubSummary("9i", None, 2, 0, 0, 45, 50, 55),
-        ClubSummary("7i", HALF, 1, 0, 0, 40, 40, 40),
         ClubSummary("7i", QUARTER, 1, 0, 0, 20, 20, 20),
+        ClubSummary("7i", HALF, 1, 0, 0, 40, 40, 40),
         ClubSummary("7i", None, 3, 1, 0, 20, 30, 40),
     ]
+
+
+def test_swing_types_follow_the_order_given(shots: list[Shot]) -> None:
+    # A quarter swing was not listed, so it follows those that were.
+    summaries = summarise_by_club(shots, swing_types=[FULL, "unused", HALF])
+    assert [s.swing for s in summaries] == [FULL, None, HALF, QUARTER, None]
 
 
 def test_minimum_distance_is_inclusive_and_counted(shots: list[Shot]) -> None:
@@ -39,7 +58,7 @@ def test_minimum_distance_is_inclusive_and_counted(shots: list[Shot]) -> None:
 
 def test_group_with_no_shots_left_is_still_listed(shots: list[Shot]) -> None:
     summaries = summarise_by_club(shots, min_distance=70)
-    assert summaries[2] == ClubSummary("7i", HALF, 0, 0, 1, None, None, None)
+    assert summaries[3] == ClubSummary("7i", HALF, 0, 0, 1, None, None, None)
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,18 @@
-"""Shots and sessions, and the choices of distance and swing type."""
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
+"""Shots and sessions, and the choices of distance."""
 
 from dataclasses import dataclass
 from datetime import date
@@ -20,14 +34,6 @@ class DistanceMetric(StrEnum):
     FLAT_TOTAL_RANGE = "flat-total-range"
     TOTAL_PREMIUM = "total-premium"
     FLAT_TOTAL_PREMIUM = "flat-total-premium"
-
-
-class SwingType(StrEnum):
-    """How long a swing the player intended. Inrange does not record this."""
-
-    QUARTER = "quarter"
-    HALF = "half"
-    FULL = "full"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,8 +94,9 @@ class Shot:
     target_raw: str | None
     """The target, as unparsed text."""
 
-    swing: SwingType | None = None
-    """From the player's notes. None means the swing was not recorded."""
+    swing: str | None = None
+    """The player's own name for the type of swing, such as "half", from their notes.
+    None means the swing was not recorded."""
 
     def distance(self, metric: DistanceMetric) -> float | None:
         """One of the distances of this shot, in metres, or None if it was not recorded.

@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 """Consistency, mishits, curve, change through a session, and between sessions."""
 
 from collections import defaultdict
@@ -5,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from statistics import fmean, median
 
-from clubrator.core.models import DistanceMetric, Session, Shot, SwingType
+from clubrator.core.models import DistanceMetric, Session, Shot
 from clubrator.core.summary import ClubSummary, quartiles, summarise_by_club
 
 
@@ -120,23 +134,26 @@ class SessionComparison:
 
     club: str
     """The club name."""
-    swing: SwingType | None
+    swing: str | None
     """The swing type, or None if it was not recorded."""
     sessions: tuple[tuple[Session, ClubAnalysis], ...]
     """Each session that used them, oldest first, with its own analysis."""
 
 
 def analyse_by_club(
-    shots: Iterable[Shot], metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE
+    shots: Iterable[Shot],
+    metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE,
+    swing_types: Sequence[str] = (),
 ) -> list[ClubAnalysis]:
     """Analyse each club and swing type, in the same order as summarise_by_club.
 
     Args:
         shots: The shots to analyse. Those from several sessions are pooled.
         metric: The distance to use for the summary and mishits.
+        swing_types: The order of the swing types, as for summarise_by_club.
     """
     shots = tuple(shots)
-    groups: defaultdict[tuple[str, SwingType | None], list[Shot]] = defaultdict(list)
+    groups: defaultdict[tuple[str, str | None], list[Shot]] = defaultdict(list)
     for shot in shots:
         groups[shot.club, shot.swing].append(shot)
     return [
@@ -146,7 +163,7 @@ def analyse_by_club(
             mishits=_find_mishits(group, metric),
             curve=_curve_tendency(group),
         )
-        for summary in summarise_by_club(shots, metric)
+        for summary in summarise_by_club(shots, metric, swing_types=swing_types)
         for group in [groups[summary.club, summary.swing]]
     ]
 
@@ -154,6 +171,7 @@ def analyse_by_club(
 def compare_sessions(
     sessions: Iterable[Session],
     metric: DistanceMetric = DistanceMetric.FLAT_CARRY_RANGE,
+    swing_types: Sequence[str] = (),
 ) -> list[SessionComparison]:
     """Compare each club and swing type between sessions, oldest first.
 
@@ -163,11 +181,12 @@ def compare_sessions(
     Args:
         sessions: The sessions to compare, in any order.
         metric: The distance to use for the summaries and mishits.
+        swing_types: The order of the swing types, as for summarise_by_club.
     """
     ordered = sorted(sessions, key=lambda session: (session.date, session.sequence))
-    found: defaultdict[
-        tuple[str, SwingType | None], list[tuple[Session, ClubAnalysis]]
-    ] = defaultdict(list)
+    found: defaultdict[tuple[str, str | None], list[tuple[Session, ClubAnalysis]]] = (
+        defaultdict(list)
+    )
     for session in ordered:
         for analysis in analyse_by_club(session.shots, metric):
             key = analysis.summary.club, analysis.summary.swing
@@ -175,7 +194,7 @@ def compare_sessions(
     shots = [shot for session in ordered for shot in session.shots]
     return [
         SessionComparison(s.club, s.swing, tuple(found[s.club, s.swing]))
-        for s in summarise_by_club(shots, metric)
+        for s in summarise_by_club(shots, metric, swing_types=swing_types)
     ]
 
 

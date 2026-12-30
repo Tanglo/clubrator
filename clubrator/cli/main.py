@@ -1,28 +1,52 @@
-"""The `clubrator` command: import, summary and report."""
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
+"""The `clubrator` command, and what the user types and sees."""
 
 import argparse
 import math
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from difflib import get_close_matches
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from clubrator.core.models import DistanceMetric, Session
-from clubrator.core.summary import ClubSummary, summarise_by_club
+from clubrator.core.models import DistanceMetric, Session, Shot
+from clubrator.core.summary import ClubSummary, all_swing_types, summarise_by_club
 from clubrator.importers.inrange import InrangeFormatError, find_exports, read_session
-from clubrator.importers.notes import NotesFormatError, copy_notes, find_notes
+from clubrator.importers.notes import (
+    NotesFormatError,
+    copy_notes,
+    create_notes,
+    find_notes,
+)
 from clubrator.storage.database import (
     DatabaseError,
     create_database,
     load_sessions,
+    load_swing_types,
+    remove_sessions,
     save_sessions,
 )
 
-DEFAULT_DATABASE = Path("clubrator.db")
 NO_SESSIONS = "No sessions stored yet. Add some with: clubrator import PATH"
 _LONGEST_LABEL = 200
+_SIMILAR = 0.75  # enough to match "hlaf" with "half"
 NOTES_KEPT = "   (no notes file, so the stored notes are kept)"
 
 
@@ -55,12 +79,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         SystemExit: The arguments are not valid, or help was asked for.
     """
     args = _build_parser().parse_args(argv)
+    if "database" in args and args.database is None:
+        args.database = _default_database()
     run: Callable[[argparse.Namespace], int] = args.run
     try:
         return run(args)
     except (DatabaseError, InrangeFormatError, NotesFormatError, OSError) as error:
         print(f"clubrator: error: {error}", file=sys.stderr)
         return 1
+
+
+def _notes(args: argparse.Namespace) -> int:
+    export: Path = args.export
+    if find_notes(export) is not None:
+        print(
+            f"clubrator: error: {export.with_suffix('.txt')} already exists",
+            file=sys.stderr,
+        )
+        return 1
+    # Reading it finds a missing date, before the notes are given the same name.
+    read_session(export)
+    print(f"Created {create_notes(export)}")
+    print("Fill it in with a text editor, then import the session.")
+    return 0
 
 
 def _import(args: argparse.Namespace) -> int:
@@ -104,7 +145,17 @@ def _import(args: argparse.Namespace) -> int:
             question = "Replace the stored copies, but keep their notes?"
         if _confirm(question):
             kept.clear()
-    save_sessions(args.database, [s for key, s in changed.items() if key not in kept])
+    saving = [session for key, session in changed.items() if key not in kept]
+    known = load_swing_types(args.database)
+    new = [name for name in all_swing_types(_shots(saving), known) if name not in known]
+    if new and not _confirm_swing_types(new, known, saving):
+        print(
+            "clubrator: error: nothing imported. Correct the notes files, then import "
+            "again",
+            file=sys.stderr,
+        )
+        return 1
+    save_sessions(args.database, saving, new)
 
     for key, session in imported.items():
         if key not in changed:
@@ -121,6 +172,80 @@ def _import(args: argparse.Namespace) -> int:
     return 0
 
 
+def _confirm_swing_types(
+    new: Sequence[str], known: Sequence[str], sessions: Sequence[Session]
+) -> bool:
+    """Ask about swing types not seen before, pointing out any that look like mistakes.
+
+    Args:
+        new: The new swing types.
+        known: The swing types in the database.
+        sessions: The sessions being imported, oldest first.
+    """
+    shots = Counter(shot.swing for shot in _shots(sessions))
+    width = max(len(name) for name in new)
+    print("New swing types:", file=sys.stderr)
+    # Of two similar new names, the one used less is more likely to be the mistake.
+    ranked = sorted(new, key=lambda name: -shots[name])
+    for name in new:
+        used_in = [s for s in sessions if any(shot.swing == name for shot in s.shots)]
+        line = f"  {name:<{width}}   Shots: {shots[name]}   In: {_name(used_in[0])}"
+        if len(used_in) > 1:
+            line += f" and {len(used_in) - 1} more"
+        others = [*known, *ranked[: ranked.index(name)]]
+        similar = get_close_matches(name, others, n=1, cutoff=_SIMILAR)
+        if similar:
+            line += f"   Did you mean {similar[0]!r}?"
+        print(line, file=sys.stderr)
+    return _confirm("Add them all?" if len(new) > 1 else "Add it?")
+
+
+def _shots(sessions: Sequence[Session]) -> list[Shot]:
+    return [shot for session in sessions for shot in session.shots]
+
+
+def _sessions(args: argparse.Namespace) -> int:
+    if not _database_is_ready(args.database):
+        return 1
+    sessions = load_sessions(args.database)
+    if not args.remove:
+        print(_format_sessions(sessions) if sessions else NO_SESSIONS)
+        return 0
+
+    chosen = _choose(args.remove, sessions)
+    if chosen is None:
+        return 1
+    print("To be removed:", file=sys.stderr)
+    for session in chosen:
+        print(f"  {_name(session)}   {_contents(session)}", file=sys.stderr)
+    if not _confirm("Remove from the database, including their notes?"):
+        print("clubrator: error: nothing removed", file=sys.stderr)
+        return 1
+    remove_sessions(args.database, chosen)
+    print(f"Sessions removed: {len(chosen)}")
+    return 0
+
+
+def _choose(
+    choices: Sequence[_Choice], sessions: Sequence[Session]
+) -> list[Session] | None:
+    """The sessions that match, or None after printing an error if a choice has none.
+
+    Args:
+        choices: What the user asked for.
+        sessions: Every session stored.
+    """
+    for choice in choices:
+        if not any(choice.includes(s) for s in sessions):
+            stored = ", ".join(_name(s) for s in sessions) or "nothing"
+            print(
+                f"clubrator: error: no session for {choice.text}. Stored: {stored}",
+                file=sys.stderr,
+            )
+            return None
+    return [s for s in sessions if any(c.includes(s) for c in choices)]
+
+
 def _summary(args: argparse.Namespace) -> int:
     if not _database_is_ready(args.database):
         return 1
@@ -129,8 +254,10 @@ def _summary(args: argparse.Namespace) -> int:
         print(NO_SESSIONS)
         return 0
 
-    shots = [shot for session in sessions for shot in session.shots]
-    summaries = summarise_by_club(shots, args.metric, args.min_distance)
+    shots = _shots(sessions)
+    summaries = summarise_by_club(
+        shots, args.metric, args.min_distance, load_swing_types(args.database)
+    )
     print(f"Sessions: {len(sessions)}   Shots: {len(shots)}   Metric: {args.metric}")
     print()
     print(_format_table(summaries))
@@ -161,16 +288,11 @@ def _report(args: argparse.Namespace) -> int:
         return 1
 
     choices: list[_Choice] = args.session or []
-    for choice in choices:
-        if not any(choice.includes(s) for s in sessions):
-            stored = ", ".join(_name(s) for s in sessions)
-            print(
-                f"clubrator: error: no session for {choice.text}. Stored: {stored}",
-                file=sys.stderr,
-            )
-            return 1
     if choices:
-        sessions = [s for s in sessions if any(c.includes(s) for c in choices)]
+        chosen = _choose(choices, sessions)
+        if chosen is None:
+            return 1
+        sessions = chosen
 
     compare = bool(choices) and len(sessions) > 1
     one_chosen = bool(choices) and len(sessions) == 1
@@ -209,27 +331,38 @@ def _report(args: argparse.Namespace) -> int:
             compare,
             compared,
             title,
+            load_swing_types(args.database),
         )
     )
     print(f"Report written to {output.absolute()}")
     return 0
 
 
+def _default_database() -> Path:
+    """The same place whichever folder the command is run from."""
+    return Path.home() / "Clubrator" / "clubrator.db"
+
+
 def _database_is_ready(path: Path) -> bool:
     """Offer to create the database if it is missing.
+
+    Only the default folder is created. A missing folder in a path the user typed is
+    more likely a mistake.
 
     Args:
         path: The database file.
 
     Raises:
         DatabaseError: The new database cannot be set up.
-        OSError: The new file cannot be created.
+        OSError: The new file, or its folder, cannot be created.
     """
     if path.exists():
         return True
     if not _confirm(f"No database at {path.absolute()}. Create a blank one?"):
         print("clubrator: error: no database to use", file=sys.stderr)
         return False
+    if path == _default_database():
+        path.parent.mkdir(exist_ok=True)
     create_database(path)
     return True
 
@@ -333,17 +466,25 @@ def _remarks(summaries: Sequence[ClubSummary], min_distance: float | None) -> li
     return remarks
 
 
+def _version() -> str:
+    try:
+        return version("clubrator")
+    except PackageNotFoundError:  # run from the source without installing it
+        return "(not installed)"
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="clubrator", description="Analyse shot data from the Inrange golf app."
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     database = argparse.ArgumentParser(add_help=False)
     database.add_argument(
         "--database",
         type=Path,
-        default=DEFAULT_DATABASE,
         metavar="FILE",
-        help="the database file to use (default: %(default)s in the current folder)",
+        help="the database file to use (default: Clubrator/clubrator.db in your home "
+        "folder)",
     )
     metric = argparse.ArgumentParser(add_help=False)
     metric.add_argument(
@@ -356,11 +497,31 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(title="commands", required=True)
 
+    notes = commands.add_parser(
+        "notes", help="create a blank notes file beside an Inrange export"
+    )
+    notes.add_argument("export", type=Path, help="a session .csv")
+    notes.set_defaults(run=_notes)
+
     importer = commands.add_parser(
         "import", parents=[database], help="add Inrange exports to the database"
     )
     importer.add_argument("path", type=Path, help="a session .csv, or a folder of them")
     importer.set_defaults(run=_import)
+
+    sessions = commands.add_parser(
+        "sessions", parents=[database], help="list the sessions stored, or remove some"
+    )
+    sessions.add_argument(
+        "--remove",
+        type=_session_choice,
+        nargs="+",
+        action="extend",
+        metavar="YYYYMMDD",
+        help="remove these from the database: a session, such as 20261221 or "
+        "20261221-2, a list, or a range of dates such as 20261201..20261221",
+    )
+    sessions.set_defaults(run=_sessions)
 
     summary = commands.add_parser(
         "summary",
@@ -447,15 +608,33 @@ def _distance(value: str) -> float:
     return distance
 
 
+def _format_sessions(sessions: Sequence[Session]) -> str:
+    """A table of sessions, named as --session and --remove expect them.
+
+    Args:
+        sessions: The rows, of which there must be at least one.
+    """
+    names = [_file_date(s.date, s.sequence) for s in sessions]
+    width = max(len(name) for name in names)
+    lines = [f"{'Session':<{width}}  {'Shots':>5}  {'With swing type':>15}  Notes"]
+    for name, s in zip(names, sessions, strict=True):
+        swings = sum(shot.swing is not None for shot in s.shots)
+        line = f"{name:<{width}}  {len(s.shots):>5}  {swings:>15}  {s.notes or ''}"
+        lines.append(line.rstrip())
+    return "\n".join(lines)
+
+
 def _format_table(summaries: Sequence[ClubSummary]) -> str:
     width = max([len("Club"), *(len(s.club) for s in summaries)])
+    swings = [s.swing or "not recorded" for s in summaries]
+    swing_width = max([len("Swing"), *(len(swing) for swing in swings)])
     lines = [
-        f"{'Club':<{width}}  {'Swing':<12}  {'Shots':>5}  "
+        f"{'Club':<{width}}  {'Swing':<{swing_width}}  {'Shots':>5}  "
         f"{'Lower 25%':>9}  {'Median':>7}  {'Upper 25%':>9}"
     ]
-    for s in summaries:
+    for s, swing in zip(summaries, swings, strict=True):
         lines.append(
-            f"{s.club:<{width}}  {s.swing or 'not recorded':<12}  {s.shots:>5}  "
+            f"{s.club:<{width}}  {swing:<{swing_width}}  {s.shots:>5}  "
             f"{_metres(s.lower_quartile):>9}  {_metres(s.median):>7}  "
             f"{_metres(s.upper_quartile):>9}"
         )

@@ -1,3 +1,17 @@
+# Clubrator: analyses shot data exported from the Inrange golf app.
+# Copyright (C) 2026 Lee Walsh
+#
+# This program is free software: you can redistribute it and/or modify it under the
+# terms of the GNU General Public License as published by the Free Software Foundation,
+# either version 3 of the License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but WITHOUT ANY
+# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+# PARTICULAR PURPOSE. See the GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License along with this
+# program. If not, see <https://www.gnu.org/licenses/>.
+
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -10,7 +24,6 @@ from clubrator import (
     Mishits,
     Session,
     Shot,
-    SwingType,
     analyse_by_club,
     compare_sessions,
     describe,
@@ -68,8 +81,8 @@ def test_mishit_is_below_the_cutoff_not_on_it() -> None:
 
 
 def test_mishits_are_judged_within_each_swing() -> None:
-    full = [replace(s, swing=SwingType.FULL) for s in make_shots(*[100] * 9, 50)]
-    half = [replace(s, swing=SwingType.HALF) for s in make_shots(*[50] * 10)]
+    full = [replace(s, swing="full") for s in make_shots(*[100] * 9, 50)]
+    half = [replace(s, swing="half") for s in make_shots(*[50] * 10)]
     analyses = analyse_by_club(full + half)
     assert [a.mishits.shots for a in analyses] == [(full[9],), ()]
 

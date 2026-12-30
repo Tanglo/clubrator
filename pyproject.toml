@@ -4,10 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "clubrator"
-version = "0.1.0"
+version = "0.2.0"
 description = "Analyse shot data exported from the Inrange golf app."
 readme = "README.md"
 requires-python = ">=3.12"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
 dependencies = ["reportlab>=5.2"]
 
 [project.scripts]
@@ -18,6 +20,9 @@ dev = ["mypy", "pdoc", "pytest", "ruff", "types-reportlab"]
 
 [tool.setuptools.packages.find]
 include = ["clubrator*"]
+
+[tool.setuptools.package-data]
+clubrator = ["templates/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
